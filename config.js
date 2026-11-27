@@ -18,7 +18,7 @@ window.ACT_REMINDER_CONFIG = {
     pph23: "PPH23",
     send: "Send",
     jasper: "Jasper",
-    caf: "TERMS",
+    caf: "CAF",
     marketing: "MARKETING",
   },
 

@@ -387,7 +387,7 @@ body {
   font-family: var(--font-mono);
   font-size: 0.75rem;
   font-weight: 700;
-  letter-spacing: 0.12em;
+  letter-spacing: 0.02em;
 }
 
 .group-card__title {
@@ -400,13 +400,11 @@ body {
 
 .group-card__meta {
   display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   gap: 0.375rem 0.75rem;
   font-size: 0.75rem;
   color: var(--color-text-muted);
-  flex-direction: row;
-  flex-wrap: wrap;
-  align-content: stretch;
-  justify-content: flex-start;
 }
 
 .meta-item {
@@ -630,7 +628,94 @@ body {
   margin: 0;
 }
 
-/* Footer */
+/* Login Overlay */
+.login-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.6);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 100;
+}
+
+.login-overlay[hidden] {
+  display: none;
+}
+
+.login-box {
+  background: var(--color-surface);
+  padding: 1.5rem;
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-md);
+  width: 100%;
+  max-width: 20rem;
+  text-align: center;
+}
+
+.login-input {
+  width: 100%;
+  margin: 0.75rem 0;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  font-size: 1rem;
+}
+
+.login-btn {
+  width: 100%;
+  padding: 0.5rem;
+  background: var(--color-header-bg);
+  color: white;
+  border-radius: var(--radius-md);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.login-error {
+  color: var(--color-danger-text);
+  font-size: 0.875rem;
+  min-height: 1.25rem;
+  margin: 0.5rem 0 0;
+}
+
+.header-controls {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.sheet-label,
+.sheet-select {
+  z-index: 1;
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--color-text-inverse);
+  background: var(--color-header-control);
+  padding: 0.25rem 0.5rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid #334155;
+}
+
+.logout-btn {
+  font-size: 0.75rem;
+  padding: 0.25rem 0.5rem;
+  background: transparent;
+  color: #94a3b8;
+  border: 1px solid #334155;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.sheet-tag {
+  background: #e0e7ff;
+  color: #3730a3;
+  padding: 0.125rem 0.4rem;
+  border-radius: var(--radius-pill);
+  font-size: 0.6875rem;
+  font-weight: 700;
+}
 .app-footer {
   background-color: var(--color-surface);
   border-top: 1px solid var(--color-border);

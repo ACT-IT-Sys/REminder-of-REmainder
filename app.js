@@ -1,17 +1,21 @@
 /**
  * ACT Global — Freight Reminder Controller
- * Backend returns BL groups (one CNEE, one Send/Jasper, one PPH per BL).
- * Frontend filters at BL level, then regroups for the chosen view.
- * KPIs always sum BL-level data so PPh is never double counted or misplaced.
+ * PIN isolation + persistent login + sheet filter (dev only).
  */
 const AppState = {
-  rawRecords: [], // BL groups from backend
+  rawRecords: [],
   viewMode: "bl",
   statusFilter: "all",
   searchQuery: "",
+  pin: null,
+  access: null, // { isDev, sheetTab, canManualSend, availableSheets, ... }
+  selectedSheet: "All",
+  fullSheetList: null, // cached full list for dev dropdown
 };
 
 const DOM = {};
+const PIN_STORAGE_KEY = "act_reminder_pin";
+const DATA_CACHE_PREFIX = "act_reminder_data_";
 
 document.addEventListener("DOMContentLoaded", initApp);
 
@@ -25,7 +29,6 @@ async function initApp() {
       "Make sure <code>config.js</code> is loaded properly and contains your Web App URL.",
       "warning",
     );
-    if (DOM.recordCount) DOM.recordCount.textContent = "Not connected";
     return;
   }
 
@@ -34,23 +37,29 @@ async function initApp() {
 
   if (DOM.appTitle && cfg.appName) DOM.appTitle.textContent = cfg.appName;
 
-  populateViewSelector(cfg);
-  renderFilterPills(cfg);
-  bindEvents();
-
-  try {
-    const response = await fetch(cfg.webAppUrl);
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const json = await response.json();
-    if (json.error) throw new Error(json.error);
-
-    AppState.rawRecords = Array.isArray(json.data) ? json.data : [];
-    renderDashboard();
-  } catch (err) {
-    renderStateMessage("Connection Failed", escapeHtml(err.message), "error");
-    if (DOM.recordCount) DOM.recordCount.textContent = "Error";
-    console.error(err);
+  // Restore PIN from localStorage
+  const storedPin = localStorage.getItem(PIN_STORAGE_KEY);
+  if (storedPin) {
+    AppState.pin = storedPin;
+    // Show cached data for current sheet immediately if available
+    const cached = loadCachedData(AppState.selectedSheet);
+    if (cached) {
+      AppState.access = cached.access;
+      AppState.rawRecords = cached.data || [];
+      AppState.fullSheetList = cached.fullSheetList || null;
+      updateSheetUI();
+      populateViewSelector(cfg);
+      renderFilterPills(cfg);
+      hideLogin();
+      renderDashboard();
+    }
+    // Then refresh in background
+    await loadData({ background: !!cached });
+  } else {
+    showLogin();
   }
+
+  bindEvents();
 }
 
 function cacheDom() {
@@ -64,6 +73,145 @@ function cacheDom() {
   DOM.kpiGross = document.getElementById("kpi-gross");
   DOM.kpiPph = document.getElementById("kpi-pph");
   DOM.kpiOutstanding = document.getElementById("kpi-outstanding");
+  DOM.sheetLabel = document.getElementById("sheet-label");
+  DOM.sheetSelect = document.getElementById("sheet-select");
+  DOM.logoutBtn = document.getElementById("logout-btn");
+  DOM.loginOverlay = document.getElementById("login-overlay");
+  DOM.pinInput = document.getElementById("pin-input");
+  DOM.pinSubmit = document.getElementById("pin-submit");
+  DOM.pinError = document.getElementById("pin-error");
+}
+
+function showLogin() {
+  if (DOM.loginOverlay) DOM.loginOverlay.hidden = false;
+  if (DOM.pinInput) DOM.pinInput.focus();
+}
+
+function hideLogin() {
+  if (DOM.loginOverlay) DOM.loginOverlay.hidden = true;
+}
+
+function cacheKeyFor(sheet) {
+  return DATA_CACHE_PREFIX + (sheet || "All");
+}
+
+function loadCachedData(sheet) {
+  try {
+    const raw = localStorage.getItem(cacheKeyFor(sheet));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || !Array.isArray(parsed.data)) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function saveCachedData(sheet, access, data, fullSheetList) {
+  try {
+    const payload = {
+      access,
+      data,
+      fullSheetList,
+      timestamp: Date.now(),
+    };
+    localStorage.setItem(cacheKeyFor(sheet), JSON.stringify(payload));
+  } catch {
+    // Ignore quota errors
+  }
+}
+
+function clearAllDataCache() {
+  Object.keys(localStorage)
+    .filter((k) => k.startsWith(DATA_CACHE_PREFIX))
+    .forEach((k) => localStorage.removeItem(k));
+}
+
+async function loadData({ background = false } = {}) {
+  const cfg = window.ACT_REMINDER_CONFIG;
+  if (!AppState.pin) return showLogin();
+
+  try {
+    const url = new URL(cfg.webAppUrl);
+    url.searchParams.set("pin", AppState.pin);
+    if (
+      AppState.access?.isDev &&
+      AppState.selectedSheet &&
+      AppState.selectedSheet !== "All"
+    ) {
+      url.searchParams.set("sheet", AppState.selectedSheet);
+    }
+
+    const response = await fetch(url.toString());
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const json = await response.json();
+    if (json.error) throw new Error(json.error);
+
+    AppState.access = json.access || null;
+    AppState.rawRecords = Array.isArray(json.data) ? json.data : [];
+
+    // Cache full sheet list for dev (only update when we get a complete list)
+    if (AppState.access?.isDev && Array.isArray(json.access?.availableSheets)) {
+      const incoming = json.access.availableSheets;
+      if (
+        !AppState.fullSheetList ||
+        incoming.length > AppState.fullSheetList.length
+      ) {
+        AppState.fullSheetList = incoming;
+      }
+    }
+
+    // Persist successful PIN + per-sheet data cache
+    localStorage.setItem(PIN_STORAGE_KEY, AppState.pin);
+    saveCachedData(
+      AppState.selectedSheet,
+      AppState.access,
+      AppState.rawRecords,
+      AppState.fullSheetList,
+    );
+
+    updateSheetUI();
+    populateViewSelector(cfg);
+    renderFilterPills(cfg);
+    hideLogin();
+    renderDashboard();
+  } catch (err) {
+    console.error(err);
+    if (err.message === "Invalid PIN") {
+      localStorage.removeItem(PIN_STORAGE_KEY);
+      clearAllDataCache();
+      AppState.pin = null;
+      if (DOM.pinError) DOM.pinError.textContent = "Invalid PIN";
+      showLogin();
+    } else if (!background) {
+      // Only show error UI if we didn't already render from cache
+      renderStateMessage("Connection Failed", escapeHtml(err.message), "error");
+    }
+  }
+}
+
+function updateSheetUI() {
+  const access = AppState.access;
+  if (!access) return;
+
+  if (access.isDev && DOM.sheetSelect) {
+    DOM.sheetSelect.hidden = false;
+    // Always use the cached full list so other sheets stay visible
+    const sheets = AppState.fullSheetList || access.availableSheets || ["All"];
+    DOM.sheetSelect.innerHTML = sheets
+      .map(
+        (s) =>
+          `<option value="${escapeHtml(s)}" ${s === AppState.selectedSheet ? "selected" : ""}>${escapeHtml(s)}</option>`,
+      )
+      .join("");
+    if (DOM.sheetLabel) DOM.sheetLabel.hidden = true;
+  } else {
+    if (DOM.sheetSelect) DOM.sheetSelect.hidden = true;
+    if (DOM.sheetLabel) {
+      DOM.sheetLabel.hidden = false;
+      DOM.sheetLabel.textContent = access.sheetTab || "";
+    }
+  }
 }
 
 function populateViewSelector(cfg) {
@@ -126,6 +274,41 @@ function bindEvents() {
       );
     renderDashboard();
   });
+
+  DOM.sheetSelect?.addEventListener("change", async (e) => {
+    AppState.selectedSheet = e.target.value;
+    // Show per-sheet cache immediately if present
+    const cached = loadCachedData(AppState.selectedSheet);
+    if (cached) {
+      AppState.rawRecords = cached.data || [];
+      renderDashboard();
+    }
+    // Refresh in background
+    await loadData({ background: !!cached });
+  });
+
+  DOM.logoutBtn?.addEventListener("click", () => {
+    localStorage.removeItem(PIN_STORAGE_KEY);
+    clearAllDataCache();
+    AppState.pin = null;
+    AppState.access = null;
+    AppState.rawRecords = [];
+    AppState.fullSheetList = null;
+    showLogin();
+    if (DOM.container) DOM.container.innerHTML = "";
+  });
+
+  DOM.pinSubmit?.addEventListener("click", async () => {
+    const pin = DOM.pinInput?.value.trim();
+    if (!pin) return;
+    AppState.pin = pin;
+    if (DOM.pinError) DOM.pinError.textContent = "";
+    await loadData();
+  });
+
+  DOM.pinInput?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") DOM.pinSubmit?.click();
+  });
 }
 
 /* ------------------------------ formatting ------------------------------ */
@@ -144,7 +327,6 @@ function formatNumber(num) {
 function formatDate(val) {
   if (!val) return "-";
   const s = String(val);
-  // yyyy-mm-dd (from backend): format manually to avoid timezone shifts
   const m = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
   if (m) return `${m[3]}/${m[2]}/${m[1]}`;
   const d = new Date(s);
@@ -158,18 +340,18 @@ function formatDate(val) {
 
 function escapeHtml(value) {
   return String(value ?? "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#039;");
+    .replace(/\u0026/g, "\u0026amp;")
+    .replace(/\u003c/g, "\u0026lt;")
+    .replace(/\u003e/g, "\u0026gt;")
+    .replace(/\u0022/g, "\u0026quot;")
+    .replace(/\u0027/g, "\u0026#039;");
 }
 
 /* ------------------------------ filtering ------------------------------ */
 
 function matchesSearch(group, query) {
   if (!query) return true;
-  const parts = [group.bl, group.cnee, group.jasper];
+  const parts = [group.bl, group.cnee, group.jasper, group.sourceSheet];
   (group.items || []).forEach((i) => parts.push(i.invoiceNo, i.vesVoy));
   return parts.join(" ").toLowerCase().includes(query);
 }
@@ -205,7 +387,6 @@ function earliestDate(items) {
   return dates[0] || "";
 }
 
-/** One card per BL. */
 function viewsByBL(groups) {
   return groups.map((g) => ({
     kind: "bl",
@@ -222,11 +403,11 @@ function viewsByBL(groups) {
     totalGross: g.totalGross,
     pph23: g.pph23,
     finalOutstanding: g.finalOutstanding,
+    sourceSheet: g.sourceSheet,
     sections: [{ items: g.items || [] }],
   }));
 }
 
-/** One card per CNEE: totals are the sum of its BLs (PPh stays per-BL, then summed). */
 function viewsByCnee(groups) {
   const map = new Map();
   groups.forEach((g) => {
@@ -256,6 +437,7 @@ function viewsByCnee(groups) {
       totalGross: list.reduce((s, g) => s + (g.totalGross || 0), 0),
       pph23: list.reduce((s, g) => s + (g.pph23 || 0), 0),
       finalOutstanding: list.reduce((s, g) => s + (g.finalOutstanding || 0), 0),
+      sourceSheet: list[0]?.sourceSheet,
       sections: list.map((g) => ({
         label: `BL ${g.bl}${g.pph23 > 0 ? ` · PPh -${formatNumber(g.pph23)}` : ""} · Net ${formatNumber(g.finalOutstanding)}`,
         items: g.items || [],
@@ -264,7 +446,6 @@ function viewsByCnee(groups) {
   });
 }
 
-/** One card per invoice number. PPh belongs to the BL, so it is not shown here. */
 function viewsByInvoice(groups) {
   const map = new Map();
   groups.forEach((g) => {
@@ -299,6 +480,7 @@ function viewsByInvoice(groups) {
       totalGross: rows.reduce((s, r) => s + (r.item.amount || 0), 0),
       pph23: null,
       finalOutstanding: null,
+      sourceSheet: rows[0]?.group.sourceSheet,
       sections: [{ items: rows.map((r) => r.item) }],
     };
   });
@@ -317,7 +499,6 @@ function renderDashboard() {
   const symbol = cfg.ui?.currencySymbol || "Rp ";
   const query = AppState.searchQuery.toLowerCase().trim();
 
-  // Filter at BL level (source of truth), then regroup for display
   const filtered = AppState.rawRecords
     .filter((g) => matchesSearch(g, query))
     .filter((g) => matchesStatusFilter(g, AppState.statusFilter));
@@ -343,7 +524,6 @@ function updateKpiStrip(blGroups, viewCount, cfg) {
   );
   const countLabel = modeObj?.countLabel || "Group(s)";
 
-  // Always BL-level: TOTAL = sum of lines, FINAL = TOTAL - PPh (per BL)
   const totals = blGroups.reduce(
     (acc, g) => {
       acc.gross += g.totalGross || 0;
@@ -400,7 +580,6 @@ function renderFinance(v, symbol) {
   const hasPph = v.pph23 != null && v.pph23 > 0;
   const sym = escapeHtml(symbol);
 
-  // Invoice view: gross only (PPh is a BL-level figure)
   if (v.kind === "invoice") {
     return `
       <div class="finance-box">
@@ -443,6 +622,10 @@ function renderCard(v, symbol) {
     )
     .join("");
 
+  const sheetTag = v.sourceSheet
+    ? `<span class="meta-item sheet-tag">${escapeHtml(v.sourceSheet)}</span>`
+    : "";
+
   return `
     <article class="group-card ${v.hasWarnings ? "group-card--warning" : ""}">
       <header class="group-card__header">
@@ -458,6 +641,7 @@ function renderCard(v, symbol) {
             ${renderSendPill(v)}
             ${v.caf != null ? `<span class="meta-item">CAF: ${escapeHtml(v.caf)}</span>` : ""}
             ${v.jasper ? `<span class="meta-item">📦 ${escapeHtml(v.jasper)}</span>` : ""}
+            ${sheetTag}
           </div>
           ${renderWarnings(v.warnings)}
         </div>
