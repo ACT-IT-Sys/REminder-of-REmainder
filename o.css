@@ -2,6 +2,8 @@
   width: 4rem;
 }
 
+/* TABLE SECTION */
+
 #dashboard-container
   > div:nth-child(1n + 1)
   > div.overflow-x-auto

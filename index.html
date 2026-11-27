@@ -9,23 +9,27 @@
     <link rel="stylesheet" href="o.css" />
   </head>
   <body>
-    <!-- Header Section -->
-    <header>
-      <div
-        class="max-w-7xl px-4 py-4 flex flex-col sm:flex-row justify-between items-center gap-4"
-      >
-        <h1 class="text-lg font-bold flex items-center gap-2">
-          <span>📦</span> Outstanding Freight Reminder
-        </h1>
+    <!-- Top Application Header -->
+    <header class="app-header">
+      <div class="app-container app-header__inner">
+        <div class="app-brand">
+          <span class="app-brand__icon" aria-hidden="true">📦</span>
+          <div>
+            <h1 id="app-title" class="app-brand__title">
+              Outstanding Freight Reminder
+            </h1>
+            <p class="app-brand__subtitle">
+              Accounts Receivable & Dispatch Tracker
+            </p>
+          </div>
+        </div>
 
         <!-- View Mode Selector -->
-        <div class="flex items-center gap-2 text-sm">
-          <label for="view-mode-select" class="text-slate-400">View By:</label>
-          <select
-            id="view-mode-select"
-            class="bg-slate-50 border border-slate-700 text-slate-900 rounded px-3 py-2"
-            style="background-color: #1e293b; color: white"
+        <div class="view-control">
+          <label for="view-mode-select" class="view-control__label"
+            >Group By</label
           >
+          <select id="view-mode-select" class="view-control__select">
             <option value="bl">Bill of Lading (BL)</option>
             <option value="cnee">Consignee (CNEE)</option>
             <option value="invoice">Invoice Number</option>
@@ -34,54 +38,87 @@
       </div>
     </header>
 
-    <!-- Main Control & Search Bar -->
-    <main class="max-w-7xl px-4 py-6 flex-1 w-full flex flex-col gap-6">
-      <div
-        class="flex flex-col sm:flex-row gap-4 justify-between items-center bg-white p-4 rounded-xl shadow-sm border border-slate-200"
-      >
-        <!-- Search Input -->
-        <div class="w-full sm:w-96 relative flex items-center">
-          <span style="position: absolute; left: 0.75rem">🔍</span>
-          <input
-            type="text"
-            id="search-input"
-            placeholder="Search BL, Consignee, or Invoice No..."
-            class="w-full"
-            style="
-              padding: 0.5rem 1rem 0.5rem 2.5rem;
-              background-color: #f8fafc;
-              border: 1px solid #e2e8f0;
-              border-radius: 0.5rem;
-            "
-          />
+    <!-- Main Workspace -->
+    <main class="app-container app-main">
+      <!-- Sticky Control & KPI Strip -->
+      <section class="control-panel" aria-label="Filters and Summary">
+        <div class="toolbar">
+          <!-- Search Input -->
+          <div class="search-box">
+            <span class="search-box__icon" aria-hidden="true">🔍</span>
+            <input
+              type="search"
+              id="search-input"
+              class="search-box__input"
+              placeholder="Search BL, Consignee, Vessel, or Invoice..."
+              autocomplete="off"
+            />
+            <button
+              type="button"
+              id="clear-search-btn"
+              class="search-box__clear"
+              aria-label="Clear search"
+              hidden
+            >
+              ×
+            </button>
+          </div>
+
+          <!-- Status Filter Pills -->
+          <div
+            id="status-filter-bar"
+            class="filter-pills"
+            role="group"
+            aria-label="Status Filter"
+          ></div>
         </div>
 
-        <!-- Quick Status Filter Pills / Sorting -->
-        <div class="flex items-center gap-3 w-full sm:w-auto justify-end">
-          <span
-            id="record-count"
-            class="text-xs font-medium text-slate-500 bg-slate-100 px-3 py-1.5 rounded-full"
-            >Loading records...</span
-          >
+        <!-- Live Rollup KPI Strip -->
+        <div id="kpi-strip" class="kpi-strip" aria-live="polite">
+          <div class="kpi-card">
+            <span class="kpi-card__label">Groups</span>
+            <strong id="record-count" class="kpi-card__value"
+              >Loading...</strong
+            >
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-card__label">Gross Total</span>
+            <strong id="kpi-gross" class="kpi-card__value kpi-card__value--mono"
+              >-</strong
+            >
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-card__label">PPh 23</span>
+            <strong
+              id="kpi-pph"
+              class="kpi-card__value kpi-card__value--mono kpi-card__value--danger"
+              >-</strong
+            >
+          </div>
+          <div class="kpi-card kpi-card--highlight">
+            <span class="kpi-card__label">Net Outstanding</span>
+            <strong
+              id="kpi-outstanding"
+              class="kpi-card__value kpi-card__value--mono"
+              >-</strong
+            >
+          </div>
         </div>
-      </div>
+      </section>
 
       <!-- Dashboard Dynamic Content Container -->
-      <div id="dashboard-container" class="flex flex-col gap-4">
-        <!-- Loading State Placeholder -->
-        <div
-          class="bg-white p-8 rounded-xl shadow-sm border border-slate-200 text-center text-slate-500"
-        >
+      <section id="dashboard-container" class="cards-grid" aria-live="polite">
+        <div class="state-card">
           <p>Fetching freight data from Google Sheets...</p>
         </div>
-      </div>
+      </section>
     </main>
 
     <!-- Footer -->
-    <footer
-      class="bg-white border-t border-slate-200 py-4 text-center text-xs text-slate-400"
-    >
-      ACT Global Logistics • Powered by Google Sheets & GitHub Pages
+    <footer class="app-footer">
+      <div class="app-container">
+        ACT Global Logistics • Powered by Google Sheets & GitHub Pages
+      </div>
     </footer>
 
     <!-- Scripts -->

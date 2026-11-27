@@ -1,224 +1,487 @@
-let rawRecords = [];
+/**
+ * ACT Global — Freight Reminder Controller
+ * Backend returns BL groups (one CNEE, one Send/Jasper, one PPH per BL).
+ * Frontend filters at BL level, then regroups for the chosen view.
+ * KPIs always sum BL-level data so PPh is never double counted or misplaced.
+ */
+const AppState = {
+  rawRecords: [], // BL groups from backend
+  viewMode: "bl",
+  statusFilter: "all",
+  searchQuery: "",
+};
 
-document.addEventListener("DOMContentLoaded", async () => {
+const DOM = {};
+
+document.addEventListener("DOMContentLoaded", initApp);
+
+async function initApp() {
   const cfg = window.ACT_REMINDER_CONFIG;
-  const container = document.getElementById("dashboard-container");
-  const countBadge = document.getElementById("record-count");
-  const viewSelect = document.getElementById("view-mode-select");
-  const searchInput = document.getElementById("search-input");
+  cacheDom();
 
   if (!cfg || !cfg.webAppUrl) {
-    container.innerHTML = `
-      <div class="bg-amber-50 border border-amber-200 text-amber-800 p-6 rounded-xl">
-        <h3 class="font-bold mb-1">Missing Configuration</h3>
-        <p class="text-sm">Make sure <code>config.js</code> is loaded properly and contains your Web App URL.</p>
-      </div>`;
-    countBadge.textContent = "Not connected";
+    renderStateMessage(
+      "Missing Configuration",
+      "Make sure <code>config.js</code> is loaded properly and contains your Web App URL.",
+      "warning",
+    );
+    if (DOM.recordCount) DOM.recordCount.textContent = "Not connected";
     return;
   }
 
+  AppState.viewMode = cfg.ui?.defaultViewMode || "bl";
+  AppState.statusFilter = cfg.ui?.defaultStatusFilter || "all";
+
+  if (DOM.appTitle && cfg.appName) DOM.appTitle.textContent = cfg.appName;
+
+  populateViewSelector(cfg);
+  renderFilterPills(cfg);
+  bindEvents();
+
   try {
     const response = await fetch(cfg.webAppUrl);
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const json = await response.json();
+    if (json.error) throw new Error(json.error);
 
-    if (json.error) {
-      throw new Error(json.error);
-    }
-
-    rawRecords = json.data || [];
-    renderView();
-
-    if (viewSelect) viewSelect.addEventListener("change", renderView);
-    if (searchInput) searchInput.addEventListener("input", renderView);
+    AppState.rawRecords = Array.isArray(json.data) ? json.data : [];
+    renderDashboard();
   } catch (err) {
-    container.innerHTML = `
-      <div class="bg-red-50 border border-red-200 text-red-700 p-6 rounded-xl">
-        <h3 class="font-bold mb-1">Connection Failed</h3>
-        <p class="text-sm">${err.message}</p>
-      </div>`;
-    countBadge.textContent = "Error";
+    renderStateMessage("Connection Failed", escapeHtml(err.message), "error");
+    if (DOM.recordCount) DOM.recordCount.textContent = "Error";
     console.error(err);
   }
-});
-
-function parseCurrency(val) {
-  if (typeof val === "number") return val;
-  if (!val) return 0;
-  const cleaned = String(val)
-    .replace(/\./g, "")
-    .replace(",", ".")
-    .replace(/[^0-9.-]+/g, "");
-  return parseFloat(cleaned) || 0;
 }
 
-function formatNumberOnly(num) {
-  return num.toLocaleString("id-ID", {
+function cacheDom() {
+  DOM.appTitle = document.getElementById("app-title");
+  DOM.container = document.getElementById("dashboard-container");
+  DOM.viewSelect = document.getElementById("view-mode-select");
+  DOM.searchInput = document.getElementById("search-input");
+  DOM.clearSearchBtn = document.getElementById("clear-search-btn");
+  DOM.statusFilterBar = document.getElementById("status-filter-bar");
+  DOM.recordCount = document.getElementById("record-count");
+  DOM.kpiGross = document.getElementById("kpi-gross");
+  DOM.kpiPph = document.getElementById("kpi-pph");
+  DOM.kpiOutstanding = document.getElementById("kpi-outstanding");
+}
+
+function populateViewSelector(cfg) {
+  const modes = cfg.ui?.viewModes;
+  if (!DOM.viewSelect || !Array.isArray(modes)) return;
+
+  DOM.viewSelect.innerHTML = modes
+    .map(
+      (m) =>
+        `<option value="${escapeHtml(m.id)}" ${m.id === AppState.viewMode ? "selected" : ""}>${escapeHtml(m.label)}</option>`,
+    )
+    .join("");
+}
+
+function renderFilterPills(cfg) {
+  const filters = cfg.ui?.statusFilters || [];
+  if (!DOM.statusFilterBar) return;
+
+  DOM.statusFilterBar.innerHTML = filters
+    .map(
+      (f) => `
+      <button type="button"
+        class="filter-pill ${f.id === AppState.statusFilter ? "is-active" : ""}"
+        data-filter="${escapeHtml(f.id)}">${escapeHtml(f.label)}</button>`,
+    )
+    .join("");
+}
+
+function bindEvents() {
+  DOM.viewSelect?.addEventListener("change", (e) => {
+    AppState.viewMode = e.target.value;
+    renderDashboard();
+  });
+
+  DOM.searchInput?.addEventListener("input", (e) => {
+    AppState.searchQuery = e.target.value;
+    if (DOM.clearSearchBtn) DOM.clearSearchBtn.hidden = !AppState.searchQuery;
+    renderDashboard();
+  });
+
+  DOM.clearSearchBtn?.addEventListener("click", () => {
+    DOM.searchInput.value = "";
+    AppState.searchQuery = "";
+    DOM.clearSearchBtn.hidden = true;
+    DOM.searchInput.focus();
+    renderDashboard();
+  });
+
+  DOM.statusFilterBar?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-filter]");
+    if (!btn) return;
+    AppState.statusFilter = btn.dataset.filter;
+    DOM.statusFilterBar
+      .querySelectorAll(".filter-pill")
+      .forEach((pill) =>
+        pill.classList.toggle(
+          "is-active",
+          pill.dataset.filter === AppState.statusFilter,
+        ),
+      );
+    renderDashboard();
+  });
+}
+
+/* ------------------------------ formatting ------------------------------ */
+
+function getLocale() {
+  return window.ACT_REMINDER_CONFIG?.ui?.locale || "id-ID";
+}
+
+function formatNumber(num) {
+  return (Number(num) || 0).toLocaleString(getLocale(), {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   });
 }
 
-function formatDate(dateVal) {
-  if (!dateVal) return "-";
-  const d = new Date(dateVal);
-  if (isNaN(d.getTime())) return String(dateVal);
-  return d.toLocaleDateString("id-ID", {
+function formatDate(val) {
+  if (!val) return "-";
+  const s = String(val);
+  // yyyy-mm-dd (from backend): format manually to avoid timezone shifts
+  const m = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (m) return `${m[3]}/${m[2]}/${m[1]}`;
+  const d = new Date(s);
+  if (isNaN(d.getTime())) return s;
+  return d.toLocaleDateString(getLocale(), {
     day: "2-digit",
     month: "2-digit",
     year: "numeric",
   });
 }
 
-function renderView() {
-  const cfg = window.ACT_REMINDER_CONFIG;
-  const cols = cfg.columns;
-  const container = document.getElementById("dashboard-container");
-  const countBadge = document.getElementById("record-count");
-  const searchInput = document.getElementById("search-input");
-  const viewSelect = document.getElementById("view-mode-select");
+function escapeHtml(value) {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#039;");
+}
 
-  const query = searchInput ? searchInput.value.toLowerCase().trim() : "";
-  const mode = viewSelect ? viewSelect.value : "bl"; // 'bl' | 'cnee' | 'invoice'
+/* ------------------------------ filtering ------------------------------ */
 
-  // Filter rows based on search
-  const filtered = rawRecords.filter((row) => {
-    const bl = String(row[cols.bl] || "").toLowerCase();
-    const cnee = String(row[cols.cnee] || "").toLowerCase();
-    const inv = String(row[cols.invoiceNo] || "").toLowerCase();
-    return bl.includes(query) || cnee.includes(query) || inv.includes(query);
+function matchesSearch(group, query) {
+  if (!query) return true;
+  const parts = [group.bl, group.cnee, group.jasper];
+  (group.items || []).forEach((i) => parts.push(i.invoiceNo, i.vesVoy));
+  return parts.join(" ").toLowerCase().includes(query);
+}
+
+function matchesStatusFilter(group, statusFilter) {
+  if (statusFilter === "pending") return !group.sendRaw;
+  if (statusFilter === "sent") return !!group.sendRaw;
+  if (statusFilter === "pph") return group.pph23 > 0;
+  if (statusFilter === "warnings") return group.hasWarnings;
+  return true;
+}
+
+/* ------------------------------ view building ------------------------------ */
+
+const uniq = (arr) => [...new Set(arr.filter(Boolean))];
+const normKey = (v) =>
+  String(v ?? "")
+    .trim()
+    .replace(/\s+/g, " ")
+    .toUpperCase();
+
+function sendStateOf(groups) {
+  const sent = groups.filter((g) => g.sendRaw).length;
+  if (sent === 0) return "pending";
+  return sent === groups.length ? "sent" : "mixed";
+}
+
+function earliestDate(items) {
+  const dates = items
+    .map((i) => i.date)
+    .filter(Boolean)
+    .sort();
+  return dates[0] || "";
+}
+
+/** One card per BL. */
+function viewsByBL(groups) {
+  return groups.map((g) => ({
+    kind: "bl",
+    badge: `BL: ${g.bl}`,
+    title: g.cnee || "No Consignee",
+    date: earliestDate(g.items || []),
+    vessels: uniq((g.items || []).map((i) => i.vesVoy)),
+    sendState: g.sendRaw ? "sent" : "pending",
+    sendText: g.sendDate ? formatDate(g.sendDate) : g.sendRaw,
+    caf: g.caf,
+    jasper: g.jasper,
+    warnings: g.warnings || [],
+    hasWarnings: g.hasWarnings,
+    totalGross: g.totalGross,
+    pph23: g.pph23,
+    finalOutstanding: g.finalOutstanding,
+    sections: [{ items: g.items || [] }],
+  }));
+}
+
+/** One card per CNEE: totals are the sum of its BLs (PPh stays per-BL, then summed). */
+function viewsByCnee(groups) {
+  const map = new Map();
+  groups.forEach((g) => {
+    const key = normKey(g.cnee) || "(NO CONSIGNEE)";
+    if (!map.has(key))
+      map.set(key, { name: g.cnee || "No Consignee", list: [] });
+    map.get(key).list.push(g);
   });
 
-  // Dynamic Grouping based on View Mode selector
-  const groups = {};
-  filtered.forEach((row) => {
-    let groupKey = "";
-    if (mode === "cnee") {
-      groupKey = row[cols.cnee] || "UNKNOWN_CNEE";
-    } else if (mode === "invoice") {
-      groupKey = row[cols.invoiceNo] || "UNKNOWN_INV";
-    } else {
-      groupKey = row[cols.bl] || "UNKNOWN_BL";
-    }
+  return [...map.values()].map(({ name, list }) => {
+    const allItems = list.flatMap((g) => g.items || []);
+    const warnings = uniq(
+      list.flatMap((g) => (g.warnings || []).map((w) => `BL ${g.bl}: ${w}`)),
+    );
+    return {
+      kind: "cnee",
+      badge: `${list.length} BL`,
+      title: name,
+      date: earliestDate(allItems),
+      vessels: uniq(allItems.map((i) => i.vesVoy)),
+      sendState: sendStateOf(list),
+      sendText: `${list.filter((g) => g.sendRaw).length}/${list.length} sent`,
+      caf: list.find((g) => g.caf != null)?.caf ?? null,
+      jasper: null,
+      warnings,
+      hasWarnings: warnings.length > 0,
+      totalGross: list.reduce((s, g) => s + (g.totalGross || 0), 0),
+      pph23: list.reduce((s, g) => s + (g.pph23 || 0), 0),
+      finalOutstanding: list.reduce((s, g) => s + (g.finalOutstanding || 0), 0),
+      sections: list.map((g) => ({
+        label: `BL ${g.bl}${g.pph23 > 0 ? ` · PPh -${formatNumber(g.pph23)}` : ""} · Net ${formatNumber(g.finalOutstanding)}`,
+        items: g.items || [],
+      })),
+    };
+  });
+}
 
-    if (!groups[groupKey]) {
-      groups[groupKey] = {
-        key: groupKey,
-        bl: row[cols.bl] || "",
-        cnee: row[cols.cnee] || "",
-        date: row[cols.date] || "",
-        vesVoy: row[cols.vesVoy] || "",
-        estTransfer: row[cols.estTransfer] || "",
-        send: row[cols.send] || "",
-        items: [],
-        totalGross: 0,
-        pph23: 0,
-      };
-    }
-
-    const invAmt = parseCurrency(row[cols.invoiceAmount]);
-    const pphAmt = parseCurrency(row[cols.pph23]);
-
-    groups[groupKey].totalGross += invAmt;
-    if (pphAmt !== 0) groups[groupKey].pph23 = Math.abs(pphAmt);
-
-    groups[groupKey].items.push({
-      type: row[cols.type] || "INV",
-      invoiceNo: row[cols.invoiceNo] || "-",
-      amount: invAmt,
+/** One card per invoice number. PPh belongs to the BL, so it is not shown here. */
+function viewsByInvoice(groups) {
+  const map = new Map();
+  groups.forEach((g) => {
+    (g.items || []).forEach((item) => {
+      const key = normKey(item.invoiceNo) || "-";
+      if (!map.has(key)) map.set(key, { no: item.invoiceNo || "-", rows: [] });
+      map.get(key).rows.push({ item, group: g });
     });
   });
 
-  const groupList = Object.values(groups);
-  const modeLabels = {
-    bl: "BL Group(s)",
-    cnee: "Consignee Group(s)",
-    invoice: "Invoice View",
-  };
-  if (countBadge)
-    countBadge.textContent = `${groupList.length} ${modeLabels[mode] || "Group(s)"}`;
+  return [...map.values()].map(({ no, rows }) => {
+    const bls = uniq(rows.map((r) => r.group.bl));
+    const cnees = uniq(rows.map((r) => r.group.cnee));
+    const owners = [
+      ...new Map(rows.map((r) => [r.group.bl, r.group])).values(),
+    ];
+    const warnings = uniq(
+      owners.flatMap((g) => (g.warnings || []).map((w) => `BL ${g.bl}: ${w}`)),
+    );
+    return {
+      kind: "invoice",
+      badge: `INV: ${no}`,
+      title: cnees.join(" / ") || "No Consignee",
+      date: earliestDate(rows.map((r) => r.item)),
+      vessels: uniq(rows.map((r) => r.item.vesVoy)),
+      sendState: sendStateOf(owners),
+      sendText: `BL ${bls.join(", ")}`,
+      caf: null,
+      jasper: null,
+      warnings,
+      hasWarnings: warnings.length > 0,
+      totalGross: rows.reduce((s, r) => s + (r.item.amount || 0), 0),
+      pph23: null,
+      finalOutstanding: null,
+      sections: [{ items: rows.map((r) => r.item) }],
+    };
+  });
+}
 
-  if (groupList.length === 0) {
-    container.innerHTML = `<div class="bg-white p-8 rounded-xl border border-slate-200 text-center text-slate-500">No matching records found.</div>`;
+function buildViews(groups, mode) {
+  if (mode === "cnee") return viewsByCnee(groups);
+  if (mode === "invoice") return viewsByInvoice(groups);
+  return viewsByBL(groups);
+}
+
+/* ------------------------------ rendering ------------------------------ */
+
+function renderDashboard() {
+  const cfg = window.ACT_REMINDER_CONFIG;
+  const symbol = cfg.ui?.currencySymbol || "Rp ";
+  const query = AppState.searchQuery.toLowerCase().trim();
+
+  // Filter at BL level (source of truth), then regroup for display
+  const filtered = AppState.rawRecords
+    .filter((g) => matchesSearch(g, query))
+    .filter((g) => matchesStatusFilter(g, AppState.statusFilter));
+
+  const views = buildViews(filtered, AppState.viewMode);
+  updateKpiStrip(filtered, views.length, cfg);
+
+  if (views.length === 0) {
+    renderStateMessage(
+      "No Matching Records",
+      "Try clearing your search term or switching the status filter.",
+    );
     return;
   }
 
-  // Render cards using tables for immaculate grid/currency alignment
-  container.innerHTML = groupList
-    .map((group) => {
-      const finalOutstanding = group.totalGross - group.pph23;
-      const hasPph = group.pph23 > 0;
-      const symbol = cfg.ui.currencySymbol;
+  DOM.container.innerHTML = views.map((v) => renderCard(v, symbol)).join("");
+}
 
-      return `
-      <div class="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden mb-4">
-        <!-- Card Header -->
-        <div class="bg-slate-50 px-5 py-4 border-b border-slate-200 flex flex-col sm:flex-row justify-between gap-4">
-          <div>
-            <div class="flex items-center gap-2">
-              <span class="text-xs font-bold uppercase tracking-wider bg-blue-100 text-blue-800 px-2.5 py-0.5 rounded">BL: ${group.bl || group.key}</span>
-              <span class="font-bold text-slate-800">${group.cnee || "No Consignee"}</span>
-            </div>
-            <div class="text-xs text-slate-500 mt-1 flex flex-wrap gap-x-4 gap-y-1">
-              <span>📅 Date: <strong>${formatDate(group.date)}</strong></span>
-              <span>🚢 Vessel: ${group.vesVoy || "-"}</span>
-              <span>⏳ Terms: ${group.estTransfer || "-"}</span>
-              ${group.send ? `<span class="text-emerald-600 font-medium">🚚 ${group.send}</span>` : `<span class="text-amber-600 font-medium">⏳ Pending Send</span>`}
-            </div>
-          </div>
+function updateKpiStrip(blGroups, viewCount, cfg) {
+  const symbol = cfg.ui?.currencySymbol || "Rp ";
+  const modeObj = (cfg.ui?.viewModes || []).find(
+    (m) => m.id === AppState.viewMode,
+  );
+  const countLabel = modeObj?.countLabel || "Group(s)";
 
-          <!-- Financial Summary Table -->
-          <div class="flex flex-col sm:items-end justify-center">
-            <table class="text-xs text-slate-600">
-              <tr>
-                <td class="pr-3 text-right text-slate-500">Total:</td>
-                <td class="w-8 font-mono">${symbol}</td>
-                <td class="text-right font-mono font-semibold text-slate-800">${formatNumberOnly(group.totalGross)}</td>
-              </tr>
-              ${
-                hasPph
-                  ? `
-              <tr>
-                <td class="pr-3 text-right text-rose-600">PPH 23:</td>
-                <td class="w-8 font-mono text-rose-600">-${symbol}</td>
-                <td class="text-right font-mono text-rose-600">${formatNumberOnly(group.pph23)}</td>
-              </tr>
-              <tr class="border-t border-slate-200 font-bold text-slate-900 text-sm">
-                <td class="pr-3 text-right pt-1">Outstanding:</td>
-                <td class="w-8 font-mono pt-1">${symbol}</td>
-                <td class="text-right font-mono pt-1">${formatNumberOnly(finalOutstanding)}</td>
-              </tr>
-              `
-                  : ""
-              }
-            </table>
-          </div>
-        </div>
+  // Always BL-level: TOTAL = sum of lines, FINAL = TOTAL - PPh (per BL)
+  const totals = blGroups.reduce(
+    (acc, g) => {
+      acc.gross += g.totalGross || 0;
+      acc.pph += g.pph23 || 0;
+      acc.net += g.finalOutstanding || 0;
+      return acc;
+    },
+    { gross: 0, pph: 0, net: 0 },
+  );
 
-        <!-- Line Items Table (Clean Column Alignment for RP & Numbers) -->
-        <div class="overflow-x-auto">
-          <table class="w-full text-left border-collapse text-sm">
-            <tbody class="divide-y divide-slate-100">
-              ${group.items
-                .map(
-                  (item) => `
-                <tr class="hover:bg-slate-50/50 transition-colors">
-                  <td class="py-2.5 px-5 w-32">
-                    <span class="text-xs font-mono px-2 py-0.5 rounded bg-slate-100 text-slate-600">${item.type}</span>
-                  </td>
-                  <td class="py-2.5 px-3 font-medium text-slate-700">
-                    ${item.invoiceNo}
-                  </td>
-                  <td class="py-2.5 px-2 w-12 font-mono text-slate-400 text-right">${symbol}</td>
-                  <td class="py-2.5 px-5 w-40 font-mono text-slate-800 text-right">${formatNumberOnly(item.amount)}</td>
-                </tr>
-              `,
-                )
-                .join("")}
-            </tbody>
-          </table>
-        </div>
-      </div>
-    `;
-    })
+  if (DOM.recordCount)
+    DOM.recordCount.textContent = `${viewCount} ${countLabel}`;
+  if (DOM.kpiGross)
+    DOM.kpiGross.textContent = `${symbol}${formatNumber(totals.gross)}`;
+  if (DOM.kpiPph)
+    DOM.kpiPph.textContent = `${symbol}${formatNumber(totals.pph)}`;
+  if (DOM.kpiOutstanding)
+    DOM.kpiOutstanding.textContent = `${symbol}${formatNumber(totals.net)}`;
+}
+
+function renderWarnings(warnings) {
+  if (!warnings || warnings.length === 0) return "";
+  return `
+    <div class="warnings-box">
+      ${warnings.map((w) => `<div class="warning-text">⚠ ${escapeHtml(w)}</div>`).join("")}
+    </div>`;
+}
+
+function renderSendPill(v) {
+  if (v.sendState === "sent") {
+    return `<span class="status-pill status-pill--sent">✓ ${escapeHtml(v.sendText)}</span>`;
+  }
+  if (v.sendState === "mixed") {
+    return `<span class="status-pill status-pill--mixed">◐ ${escapeHtml(v.sendText)}</span>`;
+  }
+  return `<span class="status-pill status-pill--pending">⏳ Pending</span>`;
+}
+
+function renderRows(items, symbol) {
+  return items
+    .map(
+      (item) => `
+      <tr>
+        <td class="col-type"><span class="type-tag">${escapeHtml(item.type)}</span></td>
+        <td class="col-inv">${escapeHtml(item.invoiceNo)}</td>
+        <td class="col-curr">${escapeHtml(symbol)}</td>
+        <td class="col-amt">${formatNumber(item.amount)}</td>
+      </tr>`,
+    )
     .join("");
+}
+
+function renderFinance(v, symbol) {
+  const hasPph = v.pph23 != null && v.pph23 > 0;
+  const sym = escapeHtml(symbol);
+
+  // Invoice view: gross only (PPh is a BL-level figure)
+  if (v.kind === "invoice") {
+    return `
+      <div class="finance-box">
+        <div class="finance-row">
+          <span class="finance-row__label">Invoice Total</span>
+          <span class="finance-row__amount"><span>${sym}</span><span>${formatNumber(v.totalGross)}</span></span>
+        </div>
+      </div>`;
+  }
+
+  return `
+    <div class="finance-box">
+      <div class="finance-row">
+        <span class="finance-row__label">${hasPph ? "Gross Total" : "Outstanding"}</span>
+        <span class="finance-row__amount"><span>${sym}</span><span>${formatNumber(v.totalGross)}</span></span>
+      </div>
+      ${
+        hasPph
+          ? `
+        <div class="finance-row finance-row--pph">
+          <span class="finance-row__label">PPh 23</span>
+          <span class="finance-row__amount"><span>-${sym}</span><span>${formatNumber(v.pph23)}</span></span>
+        </div>
+        <div class="finance-row finance-row--net">
+          <span class="finance-row__label">Outstanding</span>
+          <span class="finance-row__amount"><span>${sym}</span><span>${formatNumber(v.finalOutstanding)}</span></span>
+        </div>`
+          : ""
+      }
+    </div>`;
+}
+
+function renderCard(v, symbol) {
+  const body = v.sections
+    .map(
+      (s) =>
+        (s.label
+          ? `<tr class="bl-subhead"><td colspan="4">${escapeHtml(s.label)}</td></tr>`
+          : "") + renderRows(s.items, symbol),
+    )
+    .join("");
+
+  return `
+    <article class="group-card ${v.hasWarnings ? "group-card--warning" : ""}">
+      <header class="group-card__header">
+        <div class="group-card__identity">
+          <div class="group-card__title-row">
+            <span class="group-badge">${escapeHtml(v.badge)}</span>
+            <h2 class="group-card__title">${escapeHtml(v.title)}</h2>
+          </div>
+
+          <div class="group-card__meta">
+            <span class="meta-item">📅 <strong>${escapeHtml(formatDate(v.date))}</strong></span>
+            <span class="meta-item">🚢 ${escapeHtml(v.vessels.join(", ") || "-")}</span>
+            ${renderSendPill(v)}
+            ${v.caf != null ? `<span class="meta-item">CAF: ${escapeHtml(v.caf)}</span>` : ""}
+            ${v.jasper ? `<span class="meta-item">📦 ${escapeHtml(v.jasper)}</span>` : ""}
+          </div>
+          ${renderWarnings(v.warnings)}
+        </div>
+
+        ${renderFinance(v, symbol)}
+      </header>
+
+      <div class="line-items-wrap">
+        <table class="line-items-table"><tbody>${body}</tbody></table>
+      </div>
+    </article>`;
+}
+
+function renderStateMessage(title, messageHtml, variant = "default") {
+  const variantClass =
+    variant === "warning"
+      ? "state-card--warning"
+      : variant === "error"
+        ? "state-card--error"
+        : "";
+
+  DOM.container.innerHTML = `
+    <div class="state-card ${variantClass}">
+      <h3>${escapeHtml(title)}</h3>
+      <p>${messageHtml}</p>
+    </div>`;
 }

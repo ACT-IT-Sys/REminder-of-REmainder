@@ -1,13 +1,12 @@
 /**
  * ACT Global — tunable settings & column name mappings.
- * Prevents hardcoding and ensures spreadsheet schema updates don't break logic.
+ * All date formats, warning flags, and parsing rules live here.
  */
 window.ACT_REMINDER_CONFIG = {
   appName: "Outstanding Freight Reminder",
   webAppUrl:
     "https://script.google.com/macros/s/AKfycbzVlUCdwFQ016LdE__jFjXb_jNiQMPJT0fqM7IkuCGcN-TtZs_yvq0DhVyJfCTcwMXh/exec",
 
-  // Column header names mapping directly to Google Sheet headers (Configurable)
   columns: {
     bl: "BL",
     cnee: "CNEE",
@@ -16,13 +15,50 @@ window.ACT_REMINDER_CONFIG = {
     type: "TYPE",
     invoiceNo: "NO INV",
     invoiceAmount: "INV",
-    pph23: "PPH 23",
+    pph23: "PPH23",
     send: "Send",
-    estTransfer: "EST. TRANSFER",
+    jasper: "Jasper",
+    caf: "CAF",
+    marketing: "MARKETING",
+  },
+
+  parsing: {
+    // Ordered patterns tried when parsing Send date (first match wins)
+    datePatterns: [
+      "dd/mm/yyyy",
+      "d/m/yyyy",
+      "dd/mm/yy",
+      "d/m/yy",
+      "dd/mm",
+      "d/m",
+    ],
+    assumeCurrentYearWhenMissing: true,
+    cafExtractNumber: true, // strip non-digits, take first integer
+  },
+
+  validation: {
+    // warningOnly = true → still use first non-blank value, just flag
+    warningOnly: true,
+    fieldsRequiringSingleValue: ["cnee", "send", "jasper", "caf"],
+    pphAllowEmpty: true,
   },
 
   ui: {
-    defaultViewMode: "bl", // 'bl' | 'cnee' | 'invoice'
+    defaultViewMode: "bl",
+    defaultStatusFilter: "all",
     currencySymbol: "Rp ",
+    locale: "id-ID",
+    viewModes: [
+      { id: "bl", label: "Bill of Lading (BL)", countLabel: "BL Group(s)" },
+      { id: "cnee", label: "Consignee (CNEE)", countLabel: "Consignee(s)" },
+      { id: "invoice", label: "Invoice Number", countLabel: "Invoice(s)" },
+    ],
+    statusFilters: [
+      { id: "all", label: "All Records" },
+      { id: "pending", label: "Pending Send" },
+      { id: "sent", label: "Sent" },
+      { id: "pph", label: "With PPh 23" },
+      { id: "warnings", label: "Has Warnings" },
+    ],
   },
 };
