@@ -1,21 +1,56 @@
 /**
  * ACT Global — Freight Reminder Controller
- * PIN isolation + persistent login + sheet filter (dev only).
+ * PIN isolation + persistent login + instant-load cache.
+ *
+ * Load strategy (stale-while-revalidate):
+ *  1. Paint the saved snapshot immediately — no network wait.
+ *  2. Revalidate in the background. The server answers { notModified: true }
+ *     when nothing changed, so there is no re-download and no re-render.
+ *  3. Dev "All" already contains every sheet, so switching sheets is a
+ *     client-side filter on sourceSheet — zero network, zero waiting.
+ *
+ * Business logic (BL merge, totals, PPh, CAF, views) is untouched.
  */
 const AppState = {
-  rawRecords: [],
+  rawRecords: [], // every BL group this PIN may see (dev: all sheets)
+  sheetIndex: new Map(), // sourceSheet -> BL groups (built once per data load)
+  dataVersion: 0, // bumps whenever rawRecords is replaced
+  version: null, // server digest of the data we are holding
   viewMode: "bl",
   statusFilter: "all",
   searchQuery: "",
   pin: null,
   access: null, // { isDev, sheetTab, canManualSend, availableSheets, ... }
   selectedSheet: "All",
-  fullSheetList: null, // cached full list for dev dropdown
+  fullSheetList: null, // dev dropdown list
+  lastSync: 0, // last time the server confirmed our data (ms)
+  syncState: "idle", // idle | loading | ok | error
 };
 
 const DOM = {};
 const PIN_STORAGE_KEY = "act_reminder_pin";
-const DATA_CACHE_PREFIX = "act_reminder_data_";
+const CACHE_KEY = "act_reminder_cache_v2"; // ONE snapshot (no per-sheet copies)
+const SYNC_KEY = "act_reminder_synced_at"; // tiny key: last server confirmation
+const PREFS_KEY = "act_reminder_prefs_v1"; // view / filter / sheet
+const LEGACY_CACHE_PREFIX = "act_reminder_data_";
+const CACHE_SCHEMA = 2;
+
+// Overridable from config.js -> cache: { freshMs, revalidateOnFocusMs, maxAgeMs }
+const CACHE_DEFAULTS = {
+  freshMs: 30000, // newer than this on load -> skip the network entirely
+  revalidateOnFocusMs: 60000, // refresh when the tab/app comes back to front
+  maxAgeMs: 7 * 24 * 60 * 60 * 1000, // discard snapshots older than this
+};
+
+const FIRST_CHUNK = 24; // cards painted synchronously
+const NEXT_CHUNK = 40; // cards appended per idle slice
+
+let sessionId = 0; // bumps on logout / invalid PIN; discards late responses
+let inflight = null; // { session, promise } — one request at a time
+let persistTimer = null;
+let searchTimer = null;
+let renderToken = 0; // cancels an older chunked paint
+let lastSignature = ""; // skip renders that would produce identical output
 
 document.addEventListener("DOMContentLoaded", initApp);
 
@@ -32,34 +67,40 @@ async function initApp() {
     return;
   }
 
-  AppState.viewMode = cfg.ui?.defaultViewMode || "bl";
-  AppState.statusFilter = cfg.ui?.defaultStatusFilter || "all";
+  purgeLegacyCache();
+  applyPrefs(cfg);
 
   if (DOM.appTitle && cfg.appName) DOM.appTitle.textContent = cfg.appName;
 
-  // Restore PIN from localStorage
-  const storedPin = localStorage.getItem(PIN_STORAGE_KEY);
-  if (storedPin) {
-    AppState.pin = storedPin;
-    // Show cached data for current sheet immediately if available
-    const cached = loadCachedData(AppState.selectedSheet);
-    if (cached) {
-      AppState.access = cached.access;
-      AppState.rawRecords = cached.data || [];
-      AppState.fullSheetList = cached.fullSheetList || null;
-      updateSheetUI();
-      populateViewSelector(cfg);
-      renderFilterPills(cfg);
-      hideLogin();
-      renderDashboard();
-    }
-    // Then refresh in background
-    await loadData({ background: !!cached });
-  } else {
-    showLogin();
-  }
-
+  // Static UI only depends on config + prefs: draw it right away,
+  // and bind events BEFORE any await so filters work while data refreshes.
+  populateViewSelector(cfg);
+  renderFilterPills(cfg);
+  applyNoPrintStyles();
   bindEvents();
+
+  const storedPin = store.get(PIN_STORAGE_KEY);
+  if (!storedPin) {
+    showLogin();
+    return;
+  }
+  AppState.pin = storedPin;
+
+  const snap = readSnapshot(storedPin);
+  if (snap) adoptSnapshot(snap);
+
+  // Start the request first so network and first paint overlap
+  const refreshing = !snap || !isFresh() ? loadData() : null;
+
+  if (snap) {
+    updateSheetUI();
+    hideLogin();
+    renderDashboard();
+  }
+  renderSyncStatus();
+
+  if (refreshing) await refreshing;
+  prefetchShareLib();
 }
 
 function cacheDom() {
@@ -80,6 +121,7 @@ function cacheDom() {
   DOM.pinInput = document.getElementById("pin-input");
   DOM.pinSubmit = document.getElementById("pin-submit");
   DOM.pinError = document.getElementById("pin-error");
+  DOM.syncStatus = document.getElementById("sync-status"); // optional
 }
 
 function showLogin() {
@@ -91,103 +133,343 @@ function hideLogin() {
   if (DOM.loginOverlay) DOM.loginOverlay.hidden = true;
 }
 
-function cacheKeyFor(sheet) {
-  return DATA_CACHE_PREFIX + (sheet || "All");
+function isLoginVisible() {
+  return !!DOM.loginOverlay && !DOM.loginOverlay.hidden;
 }
 
-function loadCachedData(sheet) {
+/* ------------------------------ storage layer ------------------------------ */
+
+// localStorage can throw (private mode, quota, disabled) — never let it break the app
+const store = {
+  get(key) {
+    try {
+      return localStorage.getItem(key);
+    } catch {
+      return null;
+    }
+  },
+  set(key, value) {
+    try {
+      localStorage.setItem(key, value);
+      return true;
+    } catch {
+      return false;
+    }
+  },
+  remove(key) {
+    try {
+      localStorage.removeItem(key);
+    } catch {
+      /* ignore */
+    }
+  },
+};
+
+function cacheCfg() {
+  return { ...CACHE_DEFAULTS, ...(window.ACT_REMINDER_CONFIG?.cache || {}) };
+}
+
+// Not a secret — only guarantees a snapshot is never shown to a different PIN
+function pinTag(pin) {
+  let h = 5381;
+  for (const ch of String(pin)) h = ((h << 5) + h + ch.charCodeAt(0)) | 0;
+  return String(h >>> 0);
+}
+
+function purgeLegacyCache() {
   try {
-    const raw = localStorage.getItem(cacheKeyFor(sheet));
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    if (!parsed || !Array.isArray(parsed.data)) return null;
-    return parsed;
+    Object.keys(localStorage)
+      .filter((k) => k.startsWith(LEGACY_CACHE_PREFIX))
+      .forEach((k) => localStorage.removeItem(k));
+  } catch {
+    /* ignore */
+  }
+}
+
+function readSnapshot(pin) {
+  const raw = store.get(CACHE_KEY);
+  if (!raw) return null;
+  try {
+    const s = JSON.parse(raw);
+    if (
+      !s ||
+      s.schema !== CACHE_SCHEMA ||
+      s.pinTag !== pinTag(pin) ||
+      !Array.isArray(s.data)
+    ) {
+      return null;
+    }
+    const syncedAt = Number(store.get(SYNC_KEY)) || s.timestamp || 0;
+    if (Date.now() - syncedAt > cacheCfg().maxAgeMs) return null;
+    return s;
   } catch {
     return null;
   }
 }
 
-function saveCachedData(sheet, access, data, fullSheetList) {
+function adoptSnapshot(snap) {
+  AppState.access = snap.access || null;
+  AppState.fullSheetList = snap.fullSheetList || null;
+  AppState.version = snap.version || null;
+  AppState.lastSync = Number(store.get(SYNC_KEY)) || snap.timestamp || 0;
+  setRecords(snap.data);
+  normalizeSelectedSheet();
+}
+
+// Serialising a big payload blocks the main thread, so do it off the hot path
+// and only when the data actually changed.
+function persistSnapshot() {
+  clearTimeout(persistTimer);
+  persistTimer = setTimeout(() => {
+    if (!AppState.pin) return; // logged out meanwhile
+    const json = JSON.stringify({
+      schema: CACHE_SCHEMA,
+      pinTag: pinTag(AppState.pin),
+      timestamp: AppState.lastSync || Date.now(),
+      version: AppState.version,
+      access: AppState.access,
+      fullSheetList: AppState.fullSheetList,
+      data: AppState.rawRecords,
+    });
+    if (!store.set(CACHE_KEY, json)) {
+      // Quota exceeded: drop the stale copy and keep running from memory
+      store.remove(CACHE_KEY);
+    }
+  }, 100);
+}
+
+function markSynced() {
+  AppState.lastSync = Date.now();
+  store.set(SYNC_KEY, String(AppState.lastSync));
+}
+
+function isFresh() {
+  return Date.now() - AppState.lastSync < cacheCfg().freshMs;
+}
+
+function refreshIfStale(maxAgeMs = cacheCfg().freshMs) {
+  if (!AppState.pin || isLoginVisible()) return;
+  if (Date.now() - AppState.lastSync < maxAgeMs) return;
+  loadData();
+}
+
+function loadPrefs() {
   try {
-    const payload = {
-      access,
-      data,
-      fullSheetList,
-      timestamp: Date.now(),
-    };
-    localStorage.setItem(cacheKeyFor(sheet), JSON.stringify(payload));
+    return JSON.parse(store.get(PREFS_KEY) || "{}") || {};
   } catch {
-    // Ignore quota errors
+    return {};
   }
 }
 
-function clearAllDataCache() {
-  Object.keys(localStorage)
-    .filter((k) => k.startsWith(DATA_CACHE_PREFIX))
-    .forEach((k) => localStorage.removeItem(k));
+function savePrefs() {
+  store.set(
+    PREFS_KEY,
+    JSON.stringify({
+      viewMode: AppState.viewMode,
+      statusFilter: AppState.statusFilter,
+      sheet: AppState.selectedSheet,
+    }),
+  );
 }
 
-async function loadData({ background = false } = {}) {
+function applyPrefs(cfg) {
+  const prefs = loadPrefs();
+  const modes = (cfg.ui?.viewModes || []).map((m) => m.id);
+  const filters = (cfg.ui?.statusFilters || []).map((f) => f.id);
+
+  AppState.viewMode = modes.includes(prefs.viewMode)
+    ? prefs.viewMode
+    : cfg.ui?.defaultViewMode || "bl";
+  AppState.statusFilter = filters.includes(prefs.statusFilter)
+    ? prefs.statusFilter
+    : cfg.ui?.defaultStatusFilter || "all";
+  AppState.selectedSheet =
+    typeof prefs.sheet === "string" && prefs.sheet ? prefs.sheet : "All";
+}
+
+/* ------------------------------ data layer ------------------------------ */
+
+function setRecords(records) {
+  AppState.rawRecords = records;
+  const index = new Map();
+  records.forEach((g) => {
+    const key = g.sourceSheet || "";
+    if (!index.has(key)) index.set(key, []);
+    index.get(key).push(g);
+  });
+  AppState.sheetIndex = index;
+  AppState.dataVersion += 1;
+}
+
+function normalizeSelectedSheet() {
+  if (!AppState.access?.isDev) {
+    AppState.selectedSheet = "All";
+    return;
+  }
+  const list = AppState.fullSheetList ||
+    AppState.access.availableSheets || ["All"];
+  if (!list.includes(AppState.selectedSheet)) AppState.selectedSheet = "All";
+}
+
+// Records for the current sheet selection — pure in-memory, no fetch
+function getBaseRecords() {
+  const { access, selectedSheet, rawRecords, sheetIndex } = AppState;
+  if (access?.isDev && selectedSheet && selectedSheet !== "All") {
+    return sheetIndex.get(selectedSheet) || [];
+  }
+  return rawRecords;
+}
+
+function loadData() {
+  if (!AppState.pin) {
+    showLogin();
+    return Promise.resolve();
+  }
+  if (inflight && inflight.session === sessionId) return inflight.promise;
+
+  const session = sessionId;
+  const promise = fetchAndApply(session).finally(() => {
+    if (inflight && inflight.promise === promise) inflight = null;
+  });
+  inflight = { session, promise };
+  return promise;
+}
+
+async function fetchAndApply(session) {
   const cfg = window.ACT_REMINDER_CONFIG;
-  if (!AppState.pin) return showLogin();
+  const pin = AppState.pin;
+  setSync("loading");
 
   try {
     const url = new URL(cfg.webAppUrl);
-    url.searchParams.set("pin", AppState.pin);
-    if (
-      AppState.access?.isDev &&
-      AppState.selectedSheet &&
-      AppState.selectedSheet !== "All"
-    ) {
-      url.searchParams.set("sheet", AppState.selectedSheet);
+    url.searchParams.set("pin", pin);
+    // Cheap revalidation: server replies { notModified: true } if unchanged.
+    // Always the full scope (dev: all sheets) so one snapshot serves every filter.
+    if (AppState.version && AppState.rawRecords.length) {
+      url.searchParams.set("v", AppState.version);
     }
 
-    const response = await fetch(url.toString());
+    const response = await fetch(url.toString(), { cache: "no-store" });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const json = await response.json();
     if (json.error) throw new Error(json.error);
+    if (session !== sessionId) return; // logged out while waiting
 
-    AppState.access = json.access || null;
-    AppState.rawRecords = Array.isArray(json.data) ? json.data : [];
+    store.set(PIN_STORAGE_KEY, pin);
+    markSynced();
+    hideLogin();
 
-    // Cache full sheet list for dev (only update when we get a complete list)
-    if (AppState.access?.isDev && Array.isArray(json.access?.availableSheets)) {
-      const incoming = json.access.availableSheets;
-      if (
-        !AppState.fullSheetList ||
-        incoming.length > AppState.fullSheetList.length
-      ) {
-        AppState.fullSheetList = incoming;
-      }
+    if (json.notModified) {
+      setSync("ok");
+      return;
     }
 
-    // Persist successful PIN + per-sheet data cache
-    localStorage.setItem(PIN_STORAGE_KEY, AppState.pin);
-    saveCachedData(
-      AppState.selectedSheet,
-      AppState.access,
-      AppState.rawRecords,
-      AppState.fullSheetList,
-    );
+    const changed = !json.version || json.version !== AppState.version;
 
+    AppState.access = json.access || null;
+    AppState.fullSheetList =
+      AppState.access?.isDev && Array.isArray(AppState.access.availableSheets)
+        ? AppState.access.availableSheets
+        : null;
+    if (changed) setRecords(Array.isArray(json.data) ? json.data : []);
+    AppState.version = json.version || null;
+
+    normalizeSelectedSheet();
     updateSheetUI();
-    populateViewSelector(cfg);
-    renderFilterPills(cfg);
-    hideLogin();
-    renderDashboard();
+    setSync("ok");
+
+    if (changed) {
+      persistSnapshot();
+      renderDashboard();
+    }
   } catch (err) {
     console.error(err);
+    if (session !== sessionId) return;
+
     if (err.message === "Invalid PIN") {
-      localStorage.removeItem(PIN_STORAGE_KEY);
-      clearAllDataCache();
-      AppState.pin = null;
+      resetSession();
       if (DOM.pinError) DOM.pinError.textContent = "Invalid PIN";
       showLogin();
-    } else if (!background) {
-      // Only show error UI if we didn't already render from cache
+      return;
+    }
+
+    setSync("error");
+    if (isLoginVisible()) {
+      if (DOM.pinError) {
+        DOM.pinError.textContent = `Connection failed: ${err.message}`;
+      }
+    } else if (!AppState.rawRecords.length) {
+      // Nothing cached to show — only then surface the error card
       renderStateMessage("Connection Failed", escapeHtml(err.message), "error");
     }
   }
+}
+
+function resetSession() {
+  sessionId += 1;
+  inflight = null;
+  clearTimeout(persistTimer);
+  store.remove(PIN_STORAGE_KEY);
+  store.remove(CACHE_KEY);
+  store.remove(SYNC_KEY);
+  purgeLegacyCache();
+
+  AppState.pin = null;
+  AppState.access = null;
+  AppState.fullSheetList = null;
+  AppState.version = null;
+  AppState.lastSync = 0;
+  AppState.syncState = "idle";
+  setRecords([]);
+
+  lastSignature = "";
+  renderToken += 1;
+  if (DOM.container) DOM.container.innerHTML = "";
+  resetKpis();
+  renderSyncStatus();
+}
+
+function resetKpis() {
+  if (DOM.recordCount) DOM.recordCount.textContent = "Loading...";
+  if (DOM.kpiGross) DOM.kpiGross.textContent = "-";
+  if (DOM.kpiPph) DOM.kpiPph.textContent = "-";
+  if (DOM.kpiOutstanding) DOM.kpiOutstanding.textContent = "-";
+}
+
+/* ------------------------------ sync status ------------------------------ */
+
+function setSync(state) {
+  AppState.syncState = state;
+  renderSyncStatus();
+}
+
+function timeAgo(ts) {
+  const s = Math.max(0, Math.round((Date.now() - ts) / 1000));
+  if (s < 10) return "just now";
+  if (s < 60) return `${s}s ago`;
+  const m = Math.round(s / 60);
+  if (m < 60) return `${m} min ago`;
+  const h = Math.round(m / 60);
+  if (h < 48) return `${h} h ago`;
+  return `${Math.round(h / 24)} d ago`;
+}
+
+function renderSyncStatus() {
+  if (!DOM.syncStatus) return;
+  const { syncState, lastSync } = AppState;
+
+  let text = "";
+  if (syncState === "loading") {
+    text = lastSync ? "Updating…" : "Loading…";
+  } else if (lastSync && syncState === "error") {
+    text = `Offline · showing data from ${timeAgo(lastSync)} · tap to retry`;
+  } else if (lastSync) {
+    text = `Updated ${timeAgo(lastSync)} · tap to refresh`;
+  }
+
+  DOM.syncStatus.dataset.state = syncState;
+  DOM.syncStatus.textContent = text;
+  DOM.syncStatus.hidden = !text;
 }
 
 function updateSheetUI() {
@@ -243,16 +525,20 @@ function renderFilterPills(cfg) {
 function bindEvents() {
   DOM.viewSelect?.addEventListener("change", (e) => {
     AppState.viewMode = e.target.value;
+    savePrefs();
     renderDashboard();
   });
 
+  // Debounced: no need to rebuild the list on every keystroke
   DOM.searchInput?.addEventListener("input", (e) => {
     AppState.searchQuery = e.target.value;
     if (DOM.clearSearchBtn) DOM.clearSearchBtn.hidden = !AppState.searchQuery;
-    renderDashboard();
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(renderDashboard, 120);
   });
 
   DOM.clearSearchBtn?.addEventListener("click", () => {
+    clearTimeout(searchTimer);
     DOM.searchInput.value = "";
     AppState.searchQuery = "";
     DOM.clearSearchBtn.hidden = true;
@@ -272,43 +558,64 @@ function bindEvents() {
           pill.dataset.filter === AppState.statusFilter,
         ),
       );
+    savePrefs();
     renderDashboard();
   });
 
-  DOM.sheetSelect?.addEventListener("change", async (e) => {
+  // Sheet switch = instant in-memory filter (dev "All" already holds every sheet)
+  DOM.sheetSelect?.addEventListener("change", (e) => {
     AppState.selectedSheet = e.target.value;
-    // Show per-sheet cache immediately if present
-    const cached = loadCachedData(AppState.selectedSheet);
-    if (cached) {
-      AppState.rawRecords = cached.data || [];
-      renderDashboard();
-    }
-    // Refresh in background
-    await loadData({ background: !!cached });
+    savePrefs();
+    renderDashboard();
+    refreshIfStale();
+  });
+
+  DOM.syncStatus?.addEventListener("click", () => loadData());
+
+  // One delegated listener serves every card (cards are re-rendered often)
+  DOM.container?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-share]");
+    if (!btn) return;
+    const card = btn.closest(".group-card");
+    if (!card || btn.disabled) return;
+    if (btn.dataset.share === "copy") copyCard(card, btn);
+    else downloadCard(card, findFormat(btn.dataset.format), btn);
   });
 
   DOM.logoutBtn?.addEventListener("click", () => {
-    localStorage.removeItem(PIN_STORAGE_KEY);
-    clearAllDataCache();
-    AppState.pin = null;
-    AppState.access = null;
-    AppState.rawRecords = [];
-    AppState.fullSheetList = null;
+    resetSession();
+    if (DOM.pinInput) DOM.pinInput.value = "";
+    if (DOM.pinError) DOM.pinError.textContent = "";
     showLogin();
-    if (DOM.container) DOM.container.innerHTML = "";
   });
 
   DOM.pinSubmit?.addEventListener("click", async () => {
     const pin = DOM.pinInput?.value.trim();
-    if (!pin) return;
+    if (!pin || DOM.pinSubmit.disabled) return;
+    DOM.pinSubmit.disabled = true;
     AppState.pin = pin;
     if (DOM.pinError) DOM.pinError.textContent = "";
-    await loadData();
+    try {
+      await loadData();
+    } finally {
+      DOM.pinSubmit.disabled = false;
+    }
   });
 
   DOM.pinInput?.addEventListener("keydown", (e) => {
     if (e.key === "Enter") DOM.pinSubmit?.click();
   });
+
+  // Keep data fresh without a manual reload
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState !== "visible") return;
+    renderSyncStatus();
+    refreshIfStale(cacheCfg().revalidateOnFocusMs);
+  });
+  window.addEventListener("online", () => refreshIfStale(0));
+  setInterval(() => {
+    if (!document.hidden) renderSyncStatus();
+  }, 30000);
 }
 
 /* ------------------------------ formatting ------------------------------ */
@@ -317,11 +624,19 @@ function getLocale() {
   return window.ACT_REMINDER_CONFIG?.ui?.locale || "id-ID";
 }
 
+// One cached Intl.NumberFormat — far faster than toLocaleString() per number
+let numberFormatter = null;
+let numberFormatterLocale = null;
 function formatNumber(num) {
-  return (Number(num) || 0).toLocaleString(getLocale(), {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  });
+  const locale = getLocale();
+  if (!numberFormatter || numberFormatterLocale !== locale) {
+    numberFormatter = new Intl.NumberFormat(locale, {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    });
+    numberFormatterLocale = locale;
+  }
+  return numberFormatter.format(Number(num) || 0);
 }
 
 function formatDate(val) {
@@ -349,11 +664,22 @@ function escapeHtml(value) {
 
 /* ------------------------------ filtering ------------------------------ */
 
+// Search text is built once per group, not on every keystroke
+const HAYSTACKS = new WeakMap();
+function haystackOf(group) {
+  let h = HAYSTACKS.get(group);
+  if (h === undefined) {
+    const parts = [group.bl, group.cnee, group.jasper, group.sourceSheet];
+    (group.items || []).forEach((i) => parts.push(i.invoiceNo, i.vesVoy));
+    h = parts.join(" ").toLowerCase();
+    HAYSTACKS.set(group, h);
+  }
+  return h;
+}
+
 function matchesSearch(group, query) {
   if (!query) return true;
-  const parts = [group.bl, group.cnee, group.jasper, group.sourceSheet];
-  (group.items || []).forEach((i) => parts.push(i.invoiceNo, i.vesVoy));
-  return parts.join(" ").toLowerCase().includes(query);
+  return haystackOf(group).includes(query);
 }
 
 function matchesStatusFilter(group, statusFilter) {
@@ -499,7 +825,20 @@ function renderDashboard() {
   const symbol = cfg.ui?.currencySymbol || "Rp ";
   const query = AppState.searchQuery.toLowerCase().trim();
 
-  const filtered = AppState.rawRecords
+  // Nothing visible would change (e.g. same pill clicked twice, or a
+  // background refresh that brought identical data) -> don't touch the DOM.
+  const signature = [
+    AppState.dataVersion,
+    AppState.access?.isDev ? AppState.selectedSheet : "-",
+    AppState.viewMode,
+    AppState.statusFilter,
+    query,
+  ].join("|");
+  if (signature === lastSignature) return;
+
+  const token = ++renderToken;
+
+  const filtered = getBaseRecords()
     .filter((g) => matchesSearch(g, query))
     .filter((g) => matchesStatusFilter(g, AppState.statusFilter));
 
@@ -511,10 +850,42 @@ function renderDashboard() {
       "No Matching Records",
       "Try clearing your search term or switching the status filter.",
     );
+    lastSignature = signature;
     return;
   }
 
-  DOM.container.innerHTML = views.map((v) => renderCard(v, symbol)).join("");
+  lastSignature = signature;
+  paintViews(views, symbol, token);
+}
+
+const scheduleIdle = (fn) =>
+  window.requestIdleCallback
+    ? window.requestIdleCallback(fn, { timeout: 120 })
+    : setTimeout(fn, 16);
+
+// First screenful is painted synchronously; the rest streams in during idle
+// time, and is abandoned if the user changes filter before it finishes.
+function paintViews(views, symbol, token) {
+  const first = window.ACT_REMINDER_CONFIG?.render?.firstChunk ?? FIRST_CHUNK;
+  const more = window.ACT_REMINDER_CONFIG?.render?.nextChunk ?? NEXT_CHUNK;
+
+  DOM.container.innerHTML = views
+    .slice(0, first)
+    .map((v) => renderCard(v, symbol))
+    .join("");
+
+  let next = first;
+  const step = () => {
+    if (token !== renderToken || next >= views.length) return;
+    const html = views
+      .slice(next, next + more)
+      .map((v) => renderCard(v, symbol))
+      .join("");
+    DOM.container.insertAdjacentHTML("beforeend", html);
+    next += more;
+    scheduleIdle(step);
+  };
+  if (next < views.length) scheduleIdle(step);
 }
 
 function updateKpiStrip(blGroups, viewCount, cfg) {
@@ -652,10 +1023,320 @@ function renderCard(v, symbol) {
       <div class="line-items-wrap">
         <table class="line-items-table"><tbody>${body}</tbody></table>
       </div>
+      ${renderShareBar(v)}
     </article>`;
 }
 
+/* ------------------------------ share / copy as image ------------------------------ */
+
+// Fallbacks only — the real values live in config.js (share / noPrint)
+const SHARE_DEFAULTS = {
+  enabled: true,
+  libUrl: "https://unpkg.com/@zumer/snapdom/dist/snapdom.js",
+  prefetchLib: true,
+  copyFormat: "png",
+  downloadFormats: [
+    { id: "png", label: "PNG", type: "png" },
+    { id: "jpeg", label: "JPEG", type: "jpeg" },
+    { id: "webp", label: "WebP", type: "webp" },
+  ],
+  scale: 2,
+  dpr: 1,
+  width: null,
+  height: null,
+  backgroundColor: "#ffffff",
+  quality: 0.92,
+  embedFonts: false,
+  excludeMode: "remove",
+  filename: "{badge}_{title}_{date}",
+  toastMs: 2400,
+  labels: {
+    copy: "📋 Copy image",
+    save: "Save as",
+    downloadAs: "Download as",
+    working: "Working…",
+    copied: "Image copied — paste it into your email",
+    downloaded: "Image saved",
+    copyUnsupported: "Copy isn't supported here — image saved instead",
+    copyFailed: "Copy was blocked — image saved instead",
+    failed: "Couldn't create the image",
+  },
+};
+
+let shareCfgCache = null;
+let shareCfgSource = null;
+function shareCfg() {
+  const src = window.ACT_REMINDER_CONFIG?.share;
+  if (shareCfgCache && shareCfgSource === src) return shareCfgCache;
+  const c = src || {};
+  shareCfgSource = src;
+  shareCfgCache = {
+    ...SHARE_DEFAULTS,
+    ...c,
+    labels: { ...SHARE_DEFAULTS.labels, ...(c.labels || {}) },
+  };
+  return shareCfgCache;
+}
+
+/* noPrint: one selector list drives BOTH the print stylesheet and the image capture */
+function getNoPrintSelectors() {
+  const list = window.ACT_REMINDER_CONFIG?.noPrint;
+  return (Array.isArray(list) ? list : [])
+    .map((s) => String(s).trim())
+    .filter(Boolean)
+    .filter((sel) => {
+      try {
+        document.querySelector(sel);
+        return true;
+      } catch {
+        console.warn("[noPrint] invalid selector ignored:", sel);
+        return false;
+      }
+    });
+}
+
+function applyNoPrintStyles() {
+  const selectors = getNoPrintSelectors();
+  let style = document.getElementById("no-print-style");
+  if (!selectors.length) {
+    if (style) style.remove();
+    return;
+  }
+  if (!style) {
+    style = document.createElement("style");
+    style.id = "no-print-style";
+    document.head.appendChild(style);
+  }
+  // One rule per selector so a single bad entry can't void the others
+  style.textContent = `@media print {\n${selectors
+    .map((s) => `${s} { display: none !important; }`)
+    .join("\n")}\n}`;
+}
+
+/* snapDOM is loaded on demand (and prefetched when idle) so it never slows first paint */
+let snapdomPromise = null;
+function resolveSnapdom() {
+  const g = window.snapdom;
+  if (g && typeof g.toBlob === "function") return g;
+  if (g && g.snapdom && typeof g.snapdom.toBlob === "function")
+    return g.snapdom;
+  return null;
+}
+
+function ensureSnapdom() {
+  const ready = resolveSnapdom();
+  if (ready) return Promise.resolve(ready);
+  if (!snapdomPromise) {
+    snapdomPromise = new Promise((resolve, reject) => {
+      const s = document.createElement("script");
+      s.src = shareCfg().libUrl;
+      s.async = true;
+      s.onload = () => {
+        const api = resolveSnapdom();
+        api ? resolve(api) : reject(new Error("snapDOM not available"));
+      };
+      s.onerror = () => reject(new Error("Could not load snapDOM"));
+      document.head.appendChild(s);
+    }).catch((err) => {
+      snapdomPromise = null; // allow a retry on the next click
+      throw err;
+    });
+  }
+  return snapdomPromise;
+}
+
+function prefetchShareLib() {
+  const sc = shareCfg();
+  if (sc.enabled && sc.prefetchLib) {
+    scheduleIdle(() => ensureSnapdom().catch(() => {}));
+  }
+}
+
+function findFormat(id) {
+  const list = shareCfg().downloadFormats || [];
+  return (
+    list.find((f) => f.id === id) ||
+    list[0] || { id: "png", label: "PNG", type: "png" }
+  );
+}
+
+function buildSnapOptions(sc, fmt) {
+  const o = {
+    type: fmt.type,
+    quality: sc.quality,
+    scale: sc.scale,
+    backgroundColor: sc.backgroundColor,
+    embedFonts: sc.embedFonts,
+    exclude: getNoPrintSelectors(),
+    excludeMode: sc.excludeMode,
+  };
+  if (sc.dpr) o.dpr = sc.dpr; // null -> snapDOM uses the device pixel ratio
+  if (sc.width) o.width = sc.width; // explicit target size (px)
+  if (sc.height) o.height = sc.height;
+  return o;
+}
+
+const nextFrame = () => new Promise((r) => requestAnimationFrame(() => r()));
+
+async function captureCard(card, fmt) {
+  const sc = shareCfg();
+  const snap = await ensureSnapdom();
+  // .is-capturing: full-height (content-visibility off), no hover/warning ring
+  card.classList.add("is-capturing");
+  try {
+    await nextFrame();
+    const blob = await snap.toBlob(card, buildSnapOptions(sc, fmt));
+    if (!blob) throw new Error("Empty image");
+    return blob;
+  } finally {
+    card.classList.remove("is-capturing");
+  }
+}
+
+const MIME_EXT = {
+  "image/png": "png",
+  "image/jpeg": "jpg",
+  "image/webp": "webp",
+  "image/svg+xml": "svg",
+};
+
+function fileNameFor(card, mime) {
+  const bar = card.querySelector(".share-bar");
+  const d = new Date();
+  const tokens = {
+    badge: bar?.dataset.badge || "",
+    title: bar?.dataset.title || "",
+    date: `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`,
+  };
+  const base = shareCfg().filename.replace(
+    /\{(\w+)\}/g,
+    (_, k) => tokens[k] ?? "",
+  );
+  const safe =
+    base
+      .replace(/[^\p{L}\p{N}\-_ ]+/gu, "")
+      .trim()
+      .replace(/\s+/g, "_")
+      .slice(0, 80) || "freight-card";
+  // Extension follows the REAL blob type (e.g. Safari turns WebP into PNG)
+  return `${safe}.${MIME_EXT[mime] || "png"}`;
+}
+
+function saveBlob(blob, name) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+
+let toastTimer = null;
+function toast(message, kind = "ok") {
+  let el = document.getElementById("share-toast");
+  if (!el) {
+    el = document.createElement("div");
+    el.id = "share-toast";
+    el.className = "share-toast";
+    el.setAttribute("role", "status");
+    document.body.appendChild(el);
+  }
+  el.textContent = message;
+  el.dataset.kind = kind;
+  el.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    el.hidden = true;
+  }, shareCfg().toastMs);
+}
+
+function setBusy(btn, busy) {
+  if (!btn) return;
+  if (busy) {
+    btn.dataset.label = btn.textContent;
+    btn.textContent = shareCfg().labels.working;
+    btn.disabled = true;
+  } else {
+    if (btn.dataset.label) btn.textContent = btn.dataset.label;
+    btn.disabled = false;
+  }
+}
+
+async function downloadCard(card, fmt, btn, notice) {
+  const L = shareCfg().labels;
+  setBusy(btn, true);
+  try {
+    const blob = await captureCard(card, fmt);
+    saveBlob(blob, fileNameFor(card, blob.type));
+    toast(notice || L.downloaded);
+  } catch (err) {
+    console.error(err);
+    toast(L.failed, "error");
+  } finally {
+    setBusy(btn, false);
+  }
+}
+
+async function copyCard(card, btn) {
+  const sc = shareCfg();
+  const L = sc.labels;
+  const fmt = findFormat(sc.copyFormat);
+  const mime = `image/${fmt.type === "jpg" ? "jpeg" : fmt.type}`;
+
+  if (
+    !(navigator.clipboard && navigator.clipboard.write && window.ClipboardItem)
+  ) {
+    return downloadCard(card, fmt, btn, L.copyUnsupported);
+  }
+
+  setBusy(btn, true);
+  // Started synchronously inside the click so Safari keeps the user gesture;
+  // the clipboard accepts the still-pending blob.
+  const blobPromise = captureCard(card, fmt);
+  blobPromise.catch(() => {}); // handled below; avoids an unhandled-rejection log
+  try {
+    await navigator.clipboard.write([
+      new ClipboardItem({ [mime]: blobPromise }),
+    ]);
+    toast(L.copied);
+  } catch (err) {
+    console.error(err);
+    try {
+      const blob = await blobPromise;
+      saveBlob(blob, fileNameFor(card, blob.type));
+      toast(L.copyFailed);
+    } catch (err2) {
+      console.error(err2);
+      toast(L.failed, "error");
+    }
+  } finally {
+    setBusy(btn, false);
+  }
+}
+
+function renderShareBar(v) {
+  const sc = shareCfg();
+  if (!sc.enabled) return "";
+  const L = sc.labels;
+  const saves = (sc.downloadFormats || [])
+    .map(
+      (f) =>
+        `<button type="button" class="share-btn" data-share="download" data-format="${escapeHtml(f.id)}" title="${escapeHtml(L.downloadAs)} ${escapeHtml(f.label)}">${escapeHtml(f.label)}</button>`,
+    )
+    .join("");
+  return `
+      <div class="share-bar" data-badge="${escapeHtml(v.badge)}" data-title="${escapeHtml(v.title)}">
+        <button type="button" class="share-btn share-btn--primary" data-share="copy">${escapeHtml(L.copy)}</button>
+        ${saves ? `<span class="share-bar__label">${escapeHtml(L.save)}</span>${saves}` : ""}
+      </div>`;
+}
+
 function renderStateMessage(title, messageHtml, variant = "default") {
+  renderToken += 1; // cancel any chunked paint still in flight
+  lastSignature = "";
+
   const variantClass =
     variant === "warning"
       ? "state-card--warning"

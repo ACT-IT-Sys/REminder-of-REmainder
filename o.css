@@ -42,10 +42,10 @@
   font-size: 0.875rem;
 }
 
-.line-items-table td {
+/* .line-items-table td {
   letter-spacing: 0.5px;
   padding: 0.05rem 1.55rem;
-}
+} */
 #dashboard-container > article > div > table > tbody > tr > td.col-type,
 #dashboard-container > article > div > table > tbody > tr > td.col-type > span {
   text-align: center;

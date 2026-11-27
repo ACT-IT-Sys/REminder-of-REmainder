@@ -4,6 +4,9 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Outstanding Freight Reminder</title>
+    <!-- Open the connection to Apps Script while CSS/JS download -->
+    <link rel="preconnect" href="https://script.google.com" crossorigin />
+    <link rel="preconnect" href="https://script.googleusercontent.com" crossorigin />
     <link rel="stylesheet" href="style.css" />
     <link rel="stylesheet" href="o.css" />
   </head>
@@ -73,6 +76,8 @@
             <strong id="kpi-outstanding" class="kpi-card__value kpi-card__value--mono">-</strong>
           </div>
         </div>
+
+        <button type="button" id="sync-status" class="sync-status" hidden></button>
       </section>
 
       <section id="dashboard-container" class="cards-grid" aria-live="polite">
