@@ -1,28 +1,54 @@
-.w-32 {
-  width: 4rem;
+#dashboard-container
+  > article
+  > header
+  > div.group-card__identity
+  > div.group-card__meta
+  > span:nth-child(1),
+#dashboard-container
+  > article
+  > header
+  > div.group-card__identity
+  > div.group-card__meta
+  > span:nth-child(2),
+#dashboard-container
+  > article
+  > header
+  > div.group-card__identity
+  > div.group-card__meta
+  > span:nth-child(3) {
+  min-width: 100px;
 }
 
-/* TABLE SECTION */
-
-#dashboard-container
-  > div:nth-child(1n + 1)
-  > div.overflow-x-auto
-  > table
-  > tbody
-  > tr
-  > td:first-child {
-  text-align: center !important;
-  letter-spacing: 0.2rem !important;
+.group-card__title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 0.5rem;
+  flex-direction: column;
+  align-content: flex-start;
+  justify-content: space-around;
 }
 
+.finance-row__label,
 #dashboard-container
-  > div:nth-child(1 + 1)
-  > div.overflow-x-auto
-  > table
-  > tbody
-  > tr
-  > td:first-child
+  > article
+  > header
+  > div.finance-box
+  > div
+  > span.finance-row__amount
   > span {
-  display: list-item !important;
-  width: 30px;
+  /* color: var(--color-text-muted); */
+  font-weight: 700;
+  font-size: 0.875rem;
+}
+
+.line-items-table td {
+  letter-spacing: 0.5px;
+  padding: 0.05rem 1.55rem;
+}
+#dashboard-container > article > div > table > tbody > tr > td.col-type,
+#dashboard-container > article > div > table > tbody > tr > td.col-type > span {
+  text-align: center;
+  letter-spacing: 0.15rem;
+  min-width: 42px;
 }
