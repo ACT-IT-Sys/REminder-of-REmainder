@@ -42,13 +42,30 @@
   font-size: 0.875rem;
 }
 
-/* .line-items-table td {
-  letter-spacing: 0.5px;
-  padding: 0.05rem 1.55rem;
-} */
+#dashboard-container
+  > article
+  > div.line-items-wrap
+  > table
+  > tbody
+  > tr
+  > td.col-type {
+  padding: 0.65rem 0rem 0.65rem 0.5rem;
+}
 #dashboard-container > article > div > table > tbody > tr > td.col-type,
 #dashboard-container > article > div > table > tbody > tr > td.col-type > span {
   text-align: center;
   letter-spacing: 0.15rem;
   min-width: 42px;
+}
+
+@media print {
+  /* Firefox */
+  * {
+    scrollbar-width: none;
+  }
+
+  /* Chrome, Edge, Safari, and Opera */
+  ::-webkit-scrollbar {
+    display: none;
+  }
 }

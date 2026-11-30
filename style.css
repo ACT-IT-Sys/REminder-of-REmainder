@@ -1,7 +1,8 @@
 /* ACT Global — Lightweight Local Stylesheet (Mobile-First, Zero Dependencies) */
 :root {
   /* Palette */
-  --color-bg: #f1f5f9;
+  /* --color-bg: #f1f5f9; */
+  --color-bg: #fff;
   --color-surface: #ffffff;
   --color-surface-subtle: #f8fafc;
   --color-header-bg: #0f172a;
@@ -909,8 +910,8 @@ body {
   color: var(--color-text-inverse);
 }
 
-.share-btn--primary:hover {
-  background-color: #1e293b;
+.share-btn--email {
+  margin-left: auto;
 }
 
 .share-btn:disabled {
@@ -918,7 +919,8 @@ body {
   cursor: progress;
 }
 
-/* While a card is being captured: true height, clean border (no hover/warning ring) */
+/* While a card is being captured: true height, clean border (no hover/warning ring),
+   collapse excluded elements, and suppress scrollbars so the snapshot is tight. */
 .group-card.is-capturing,
 .group-card.is-capturing:hover,
 .group-card--warning.is-capturing,
@@ -926,6 +928,26 @@ body {
   content-visibility: visible;
   border-color: var(--color-border);
   box-shadow: none;
+  overflow: visible !important;
+}
+
+.group-card.is-capturing,
+.group-card.is-capturing * {
+  scrollbar-width: none !important;
+}
+
+.group-card.is-capturing *::-webkit-scrollbar {
+  display: none !important;
+  width: 0 !important;
+  height: 0 !important;
+}
+
+/* Collapse the same elements that noPrint excludes so no gap remains after reflow */
+.group-card.is-capturing .warnings-box,
+.group-card.is-capturing .share-bar,
+.group-card.is-capturing .sheet-tag,
+.group-card.is-capturing .sync-status {
+  display: none !important;
 }
 
 .share-toast {

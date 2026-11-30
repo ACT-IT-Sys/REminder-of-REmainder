@@ -73,7 +73,7 @@ window.ACT_REMINDER_CONFIG = {
     ".sheet-tag", // internal source-sheet label
     ".sync-status", // "Updated 2 min ago" line
     ".header-controls",
-    "#dashboard-container > article:nth-child(1) > header > div.group-card__identity > div.warnings-box", // group-by / sheet / logout controls
+    "::-webkit-scrollbar", // group-by / sheet / logout controls
     // ".meta-item",         // example: hide date / vessel / CAF / Jasper row
     // ".status-pill",       // example: hide the Sent / Pending pill
   ],
@@ -102,11 +102,20 @@ window.ACT_REMINDER_CONFIG = {
     ],
 
     // ---- Output size -------------------------------------------------
-    scale: 2, // multiplier on the on-screen card size (2 = sharp in email)
-    dpr: 1, // pixel density; 1 = same output size on every device,
-    //         null = follow the device (phones give much larger files)
-    width: null, // fixed output width in px (keeps aspect ratio), null = use scale
-    height: null, // fixed output height in px, null = use scale
+    // Just set the size you want — the capture scale is calculated for you,
+    // so the image stays sharp whatever width is chosen.
+    width: null, // final width in px (null = no limit)
+    //          READABILITY: keep this >= the card's on-screen width (~360 phone,
+    //          ~640 desktop). Below that, text is physically smaller (at 280 the
+    //          13px text becomes ~6px) and no technique can make that sharp.
+    height: null, // final height in px (null = no limit)
+    //               with both set the image fits inside the box, aspect kept
+    supersample: 5, // capture this many times larger than the target, then shrink
+    //                 back down (2 = cleanest result; 3 = slightly smoother, slower)
+    scale: 1.8, // ONLY used when width and height are both null (plain multiplier)
+    dpr: 1, // 1 = same output size on every device; null = follow the device
+    maxPixels: 16000000, // safety cap on capture size so phones don't fail
+    //                      (iOS limit ~16.7M); 0 = off
 
     // ---- Look --------------------------------------------------------
     backgroundColor: "#ffffff", // null = transparent (PNG only)
@@ -131,6 +140,20 @@ window.ACT_REMINDER_CONFIG = {
       copyFailed: "Copy was blocked — image saved instead",
       failed: "Couldn't create the image",
     },
+  },
+
+  /* ------------------------------------------------------------------
+   * Email (.eml download) — marketing opens in their own client and sends
+   * Tokens: {BL} {CNEE} {outstanding} {total} {date} {sheet}
+   * ------------------------------------------------------------------ */
+  email: {
+    enabled: true,
+    subject: "{BL} is need attention - {CNEE}",
+    body: "Yth. Pelanggan,\nSemoga Anda dalam keadaan baik.\n\nMelalui email ini, kami ingin menginformasikan mengenai tagihan yang belum dilunasi dari {CNEE}. Sebagai referensi, terlampir kami sertakan SOA (Statement of Account).\n\nMohon informasikan kepada kami perkiraan jadwal pembayaran Anda sesegera mungkin, agar kami dapat memperbarui catatan internal kami serta memastikan kelancaran proses administrasi.\n\nTerima kasih atas perhatian dan kerja sama Anda yang berkelanjutan.",
+    // Fill after accounting confirms. Leave empty to omit.
+    to: "",
+    cc: "",
+    buttonLabel: "📧 Email",
   },
 
   /* ------------------------------------------------------------------

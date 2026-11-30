@@ -579,6 +579,7 @@ function bindEvents() {
     const card = btn.closest(".group-card");
     if (!card || btn.disabled) return;
     if (btn.dataset.share === "copy") copyCard(card, btn);
+    else if (btn.dataset.share === "email") emailCard(card, btn);
     else downloadCard(card, findFormat(btn.dataset.format), btn);
   });
 
@@ -988,7 +989,7 @@ function renderCard(v, symbol) {
     .map(
       (s) =>
         (s.label
-          ? `<tr class="bl-subhead"><td colspan="4">${escapeHtml(s.label)}</td></tr>`
+          ? `<tr class="bl-subhead" style="background: #e0e7ff;"><td colspan="4">${escapeHtml(s.label)} - ${renderSendPill(v)}</td></tr>`
           : "") + renderRows(s.items, symbol),
     )
     .join("");
@@ -1044,6 +1045,8 @@ const SHARE_DEFAULTS = {
   dpr: 1,
   width: null,
   height: null,
+  supersample: 2,
+  maxPixels: 16000000,
   backgroundColor: "#ffffff",
   quality: 0.92,
   embedFonts: false,
@@ -1160,20 +1163,124 @@ function findFormat(id) {
   );
 }
 
-function buildSnapOptions(sc, fmt) {
+// Picks the capture scale automatically so the result is sharp at ANY target size:
+//  - width/height set  -> capture at exactly (target / card size) x supersample,
+//                         then shrink by that clean factor (default 2x = exact 2x2 average)
+//  - neither set       -> use share.scale as a plain multiplier
+// Always capped by share.maxPixels (iPhones fail above ~16.7M pixels).
+function effectiveScale(card, sc) {
+  const r = card.getBoundingClientRect();
+  const dpr = sc.dpr || window.devicePixelRatio || 1;
+  const tw = Number(sc.width) > 0 ? Number(sc.width) : 0;
+  const th = Number(sc.height) > 0 ? Number(sc.height) : 0;
+
+  // everything below is "output pixels per CSS pixel"
+  let want;
+  if (tw || th) {
+    const need = Math.min(
+      tw ? tw / Math.max(1, r.width) : Infinity,
+      th ? th / Math.max(1, r.height) : Infinity,
+    );
+    want = need * Math.max(1, Number(sc.supersample) || 2);
+  } else {
+    want = sc.scale || 3;
+  }
+
+  if (sc.maxPixels) {
+    const area = Math.max(1, r.width * r.height);
+    want = Math.min(want, Math.sqrt(sc.maxPixels / area));
+  }
+  return Math.max(0.25, want / dpr);
+}
+
+function buildSnapOptions(sc, fmt, card) {
+  // Always capture at high internal resolution.
+  // Visual size is applied later by downscaleBlob so text stays sharp.
   const o = {
     type: fmt.type,
     quality: sc.quality,
-    scale: sc.scale,
+    scale: effectiveScale(card, sc),
     backgroundColor: sc.backgroundColor,
     embedFonts: sc.embedFonts,
     exclude: getNoPrintSelectors(),
     excludeMode: sc.excludeMode,
   };
-  if (sc.dpr) o.dpr = sc.dpr; // null -> snapDOM uses the device pixel ratio
-  if (sc.width) o.width = sc.width; // explicit target size (px)
-  if (sc.height) o.height = sc.height;
+  if (sc.dpr) o.dpr = sc.dpr;
+  // Do not pass width/height here — snapDOM ignores scale when they are set.
   return o;
+}
+
+async function decodeBlob(blob) {
+  if (window.createImageBitmap) return createImageBitmap(blob);
+  const url = URL.createObjectURL(blob);
+  try {
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    return img;
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+/**
+ * Downscale a high-res blob to the configured width and/or height (fit inside,
+ * aspect ratio kept). Reduces in steps of at most 2x — one big jump aliases
+ * badly in some browsers (notably Safari), which would undo the sharpness.
+ * Returns the original blob if no target is set or it is already smaller.
+ */
+async function downscaleBlob(blob, target, quality, type) {
+  const tw = Number(target?.width) > 0 ? Number(target.width) : 0;
+  const th = Number(target?.height) > 0 ? Number(target.height) : 0;
+  if (!tw && !th) return blob;
+
+  const src = await decodeBlob(blob);
+  const sw = src.naturalWidth || src.width;
+  const sh = src.naturalHeight || src.height;
+  const ratio = Math.min(tw ? tw / sw : Infinity, th ? th / sh : Infinity);
+  if (!(ratio < 1)) {
+    src.close?.();
+    return blob; // already smaller or equal
+  }
+
+  const outW = Math.max(1, Math.round(sw * ratio));
+  const outH = Math.max(1, Math.round(sh * ratio));
+
+  const draw = (from, w, h) => {
+    const c = document.createElement("canvas");
+    c.width = w;
+    c.height = h;
+    const ctx = c.getContext("2d");
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(from, 0, 0, w, h);
+    return c;
+  };
+
+  let cur = src;
+  let curW = sw;
+  let curH = sh;
+  while (curW / 2 > outW) {
+    const next = draw(
+      cur,
+      Math.max(outW, Math.round(curW / 2)),
+      Math.max(outH, Math.round(curH / 2)),
+    );
+    if (cur === src) src.close?.();
+    else cur.width = cur.height = 0; // free the intermediate canvas
+    cur = next;
+    curW = next.width;
+    curH = next.height;
+  }
+  const canvas = draw(cur, outW, outH);
+  if (cur === src) src.close?.();
+  else cur.width = cur.height = 0;
+
+  const mime =
+    type === "jpeg" || type === "jpg" ? "image/jpeg" : `image/${type}`;
+  return new Promise((resolve) => {
+    canvas.toBlob((b) => resolve(b || blob), mime, quality);
+  });
 }
 
 const nextFrame = () => new Promise((r) => requestAnimationFrame(() => r()));
@@ -1181,13 +1288,19 @@ const nextFrame = () => new Promise((r) => requestAnimationFrame(() => r()));
 async function captureCard(card, fmt) {
   const sc = shareCfg();
   const snap = await ensureSnapdom();
-  // .is-capturing: full-height (content-visibility off), no hover/warning ring
   card.classList.add("is-capturing");
   try {
     await nextFrame();
-    const blob = await snap.toBlob(card, buildSnapOptions(sc, fmt));
-    if (!blob) throw new Error("Empty image");
-    return blob;
+    await nextFrame();
+    const highRes = await snap.toBlob(card, buildSnapOptions(sc, fmt, card));
+    if (!highRes) throw new Error("Empty image");
+    // Downscale to the configured width / height (keeps text sharp)
+    return await downscaleBlob(
+      highRes,
+      { width: sc.width, height: sc.height },
+      sc.quality,
+      fmt.type,
+    );
   } finally {
     card.classList.remove("is-capturing");
   }
@@ -1316,9 +1429,112 @@ async function copyCard(card, btn) {
   }
 }
 
+/* ------------------------------ email (.eml) ------------------------------ */
+
+const EMAIL_DEFAULTS = {
+  enabled: true,
+  subject: "{BL} is need attention - {CNEE}",
+  body: "There is an outstanding freight for {CNEE}.\n\nPlease review the details in the image below.",
+  to: "",
+  cc: "",
+  buttonLabel: "📧 Email",
+};
+
+function emailCfg() {
+  const src = window.ACT_REMINDER_CONFIG?.email || {};
+  return { ...EMAIL_DEFAULTS, ...src };
+}
+
+function fillTokens(template, card) {
+  const bar = card.querySelector(".share-bar");
+  const tokens = {
+    BL: (bar?.dataset.bl || "").replace(/^BL:\s*/i, ""),
+    CNEE: bar?.dataset.cnee || bar?.dataset.title || "",
+    outstanding: "",
+    total: "",
+    date: new Date().toISOString().slice(0, 10),
+    sheet: "",
+  };
+  return String(template || "").replace(/\{(\w+)\}/g, (_, k) => tokens[k] ?? "");
+}
+
+function blobToBase64(blob) {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result).split(",")[1] || "");
+    r.onerror = reject;
+    r.readAsDataURL(blob);
+  });
+}
+
+function buildEml({ to, cc, subject, body, imageBase64 }) {
+  const boundary = "----=_Part_" + Date.now();
+  const htmlBody = body
+    .replace(/&/g, "&")
+    .replace(/</g, "<")
+    .replace(/>/g, ">")
+    .replace(/\n/g, "<br>");
+  const html = `<html><body><p>${htmlBody}</p><p><img src="cid:cardimage" alt="Outstanding"></p></body></html>`;
+
+  const lines = [
+    "MIME-Version: 1.0",
+    `To: ${to || ""}`,
+    cc ? `Cc: ${cc}` : null,
+    `Subject: ${subject}`,
+    `Content-Type: multipart/related; boundary="${boundary}"`,
+    "",
+    `--${boundary}`,
+    "Content-Type: text/html; charset=UTF-8",
+    "Content-Transfer-Encoding: 8bit",
+    "",
+    html,
+    "",
+    `--${boundary}`,
+    "Content-Type: image/png",
+    "Content-Transfer-Encoding: base64",
+    "Content-ID: <cardimage>",
+    "Content-Disposition: inline; filename=\"outstanding.png\"",
+    "",
+    imageBase64.replace(/(.{76})/g, "$1\r\n"),
+    "",
+    `--${boundary}--`,
+  ].filter((l) => l !== null);
+
+  return lines.join("\r\n");
+}
+
+async function emailCard(card, btn) {
+  const ec = emailCfg();
+  setBusy(btn, true);
+  try {
+    const fmt = findFormat("png");
+    const blob = await captureCard(card, fmt);
+    const b64 = await blobToBase64(blob);
+    const subject = fillTokens(ec.subject, card);
+    const body = fillTokens(ec.body, card);
+    const eml = buildEml({
+      to: ec.to,
+      cc: ec.cc,
+      subject,
+      body,
+      imageBase64: b64,
+    });
+    const emlBlob = new Blob([eml], { type: "message/rfc822" });
+    const name = fileNameFor(card, "image/png").replace(/\.\w+$/, ".eml");
+    saveBlob(emlBlob, name);
+    toast("Email file downloaded — open it to send");
+  } catch (err) {
+    console.error(err);
+    toast("Couldn't create the email file", "error");
+  } finally {
+    setBusy(btn, false);
+  }
+}
+
 function renderShareBar(v) {
   const sc = shareCfg();
-  if (!sc.enabled) return "";
+  const ec = emailCfg();
+  if (!sc.enabled && !ec.enabled) return "";
   const L = sc.labels;
   const saves = (sc.downloadFormats || [])
     .map(
@@ -1326,10 +1542,14 @@ function renderShareBar(v) {
         `<button type="button" class="share-btn" data-share="download" data-format="${escapeHtml(f.id)}" title="${escapeHtml(L.downloadAs)} ${escapeHtml(f.label)}">${escapeHtml(f.label)}</button>`,
     )
     .join("");
+  const emailBtn = ec.enabled
+    ? `<button type="button" class="share-btn share-btn--email" data-share="email" title="Download .eml">${escapeHtml(ec.buttonLabel || "📧 Email")}</button>`
+    : "";
   return `
-      <div class="share-bar" data-badge="${escapeHtml(v.badge)}" data-title="${escapeHtml(v.title)}">
+      <div class="share-bar" data-badge="${escapeHtml(v.badge)}" data-title="${escapeHtml(v.title)}" data-bl="${escapeHtml(v.badge)}" data-cnee="${escapeHtml(v.title)}">
         <button type="button" class="share-btn share-btn--primary" data-share="copy">${escapeHtml(L.copy)}</button>
         ${saves ? `<span class="share-bar__label">${escapeHtml(L.save)}</span>${saves}` : ""}
+        ${emailBtn}
       </div>`;
 }
 
