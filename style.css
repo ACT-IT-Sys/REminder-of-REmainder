@@ -72,8 +72,10 @@ body {
   max-width: 82rem;
   margin-left: auto;
   margin-right: auto;
-  padding-left: 0.875rem;
-  padding-right: 0.875rem;
+  /* padding-left: 0.875rem; */
+  /* padding-right: 0.875rem; */
+  padding-left: 0rem;
+  padding-right: 0rem;
 }
 
 /* Header */
@@ -275,9 +277,23 @@ body {
   background-color: #e2e8f0;
 }
 
-.filter-pill.is-active {
+.filter-pair {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.125rem;
+  padding: 0.125rem;
+  border-radius: var(--radius-pill);
+  background-color: var(--color-surface-subtle);
+  border: 1px solid var(--color-border);
+}
+
+.filter-pair .filter-pill {
+  border: none;
+  background: transparent;
+}
+
+.filter-pair .filter-pill.is-active {
   background-color: var(--color-header-bg);
-  border-color: var(--color-header-bg);
   color: var(--color-text-inverse);
 }
 
@@ -526,7 +542,7 @@ body {
 }
 
 .line-items-table td {
-  padding: 0.625rem 0.75rem;
+  padding: 0.325rem 0.75rem;
   vertical-align: middle;
 }
 
@@ -901,7 +917,9 @@ body {
 }
 
 .share-btn:hover {
-  background-color: #e2e8f0;
+  border-color: #15803d;
+  color: #15803d;
+  background-color: #dcfce7;
 }
 
 .share-btn--primary {

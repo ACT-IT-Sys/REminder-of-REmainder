@@ -51,6 +51,16 @@
   > td.col-type {
   padding: 0.65rem 0rem 0.65rem 0.5rem;
 }
+#dashboard-container
+  > article
+  > div.line-items-wrap
+  > table
+  > tbody
+  > tr
+  > td.col-inv {
+  padding-left: 0px;
+  padding-right: 0px;
+}
 #dashboard-container > article > div > table > tbody > tr > td.col-type,
 #dashboard-container > article > div > table > tbody > tr > td.col-type > span {
   text-align: center;

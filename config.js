@@ -53,12 +53,30 @@ window.ACT_REMINDER_CONFIG = {
       { id: "cnee", label: "Consignee (CNEE)", countLabel: "Consignee(s)" },
       { id: "invoice", label: "Invoice Number", countLabel: "Invoice(s)" },
     ],
-    statusFilters: [
-      { id: "all", label: "All Records" },
-      { id: "pending", label: "Pending Send" },
-      { id: "sent", label: "Sent" },
-      { id: "pph", label: "With PPh 23" },
-      { id: "warnings", label: "Has Warnings" },
+    statusFilters: [{ id: "all", label: "All" }],
+    // Stackable pairs (AND logic). Each pair is mutually exclusive inside itself.
+    statusFilterPairs: [
+      {
+        id: "send",
+        options: [
+          { id: "pending", label: "Pending" },
+          { id: "sent", label: "Sent" },
+        ],
+      },
+      {
+        id: "pph",
+        options: [
+          { id: "pph", label: "PPh 23" },
+          { id: "no-pph", label: "No PPh" },
+        ],
+      },
+      {
+        id: "warning",
+        options: [
+          { id: "warnings", label: "Has Warning" },
+          { id: "no-warning", label: "Clean" },
+        ],
+      },
     ],
   },
 
@@ -104,13 +122,13 @@ window.ACT_REMINDER_CONFIG = {
     // ---- Output size -------------------------------------------------
     // Just set the size you want — the capture scale is calculated for you,
     // so the image stays sharp whatever width is chosen.
-    width: null, // final width in px (null = no limit)
+    width: 1000, // final width in px (null = no limit)
     //          READABILITY: keep this >= the card's on-screen width (~360 phone,
     //          ~640 desktop). Below that, text is physically smaller (at 280 the
     //          13px text becomes ~6px) and no technique can make that sharp.
     height: null, // final height in px (null = no limit)
     //               with both set the image fits inside the box, aspect kept
-    supersample: 5, // capture this many times larger than the target, then shrink
+    supersample: 4, // capture this many times larger than the target, then shrink
     //                 back down (2 = cleanest result; 3 = slightly smoother, slower)
     scale: 1.8, // ONLY used when width and height are both null (plain multiplier)
     dpr: 1, // 1 = same output size on every device; null = follow the device
@@ -148,7 +166,7 @@ window.ACT_REMINDER_CONFIG = {
    * ------------------------------------------------------------------ */
   email: {
     enabled: true,
-    subject: "{BL} is need attention - {CNEE}",
+    subject: "SOA of {BL} is need attention - {CNEE}",
     body: "Yth. Pelanggan,\nSemoga Anda dalam keadaan baik.\n\nMelalui email ini, kami ingin menginformasikan mengenai tagihan yang belum dilunasi dari {CNEE}. Sebagai referensi, terlampir kami sertakan SOA (Statement of Account).\n\nMohon informasikan kepada kami perkiraan jadwal pembayaran Anda sesegera mungkin, agar kami dapat memperbarui catatan internal kami serta memastikan kelancaran proses administrasi.\n\nTerima kasih atas perhatian dan kerja sama Anda yang berkelanjutan.",
     // Fill after accounting confirms. Leave empty to omit.
     to: "",

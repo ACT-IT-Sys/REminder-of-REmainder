@@ -18,6 +18,7 @@ const AppState = {
   version: null, // server digest of the data we are holding
   viewMode: "bl",
   statusFilter: "all",
+  activePairs: {}, // { send: "pending", pph: "pph", warning: null }
   searchQuery: "",
   pin: null,
   access: null, // { isDev, sheetTab, canManualSend, availableSheets, ... }
@@ -267,6 +268,7 @@ function savePrefs() {
     JSON.stringify({
       viewMode: AppState.viewMode,
       statusFilter: AppState.statusFilter,
+      activePairs: AppState.activePairs,
       sheet: AppState.selectedSheet,
     }),
   );
@@ -283,6 +285,10 @@ function applyPrefs(cfg) {
   AppState.statusFilter = filters.includes(prefs.statusFilter)
     ? prefs.statusFilter
     : cfg.ui?.defaultStatusFilter || "all";
+  AppState.activePairs =
+    prefs.activePairs && typeof prefs.activePairs === "object"
+      ? prefs.activePairs
+      : {};
   AppState.selectedSheet =
     typeof prefs.sheet === "string" && prefs.sheet ? prefs.sheet : "All";
 }
@@ -509,17 +515,31 @@ function populateViewSelector(cfg) {
 }
 
 function renderFilterPills(cfg) {
-  const filters = cfg.ui?.statusFilters || [];
+  const allBtn = (cfg.ui?.statusFilters || []).find((f) => f.id === "all");
+  const pairs = cfg.ui?.statusFilterPairs || [];
   if (!DOM.statusFilterBar) return;
 
-  DOM.statusFilterBar.innerHTML = filters
-    .map(
-      (f) => `
-      <button type="button"
-        class="filter-pill ${f.id === AppState.statusFilter ? "is-active" : ""}"
-        data-filter="${escapeHtml(f.id)}">${escapeHtml(f.label)}</button>`,
-    )
+  const allHtml = allBtn
+    ? `<button type="button" class="filter-pill ${isAllActive() ? "is-active" : ""}" data-filter="all">${escapeHtml(allBtn.label)}</button>`
+    : "";
+
+  const pairsHtml = pairs
+    .map((pair) => {
+      const opts = (pair.options || [])
+        .map((opt) => {
+          const active = AppState.activePairs[pair.id] === opt.id;
+          return `<button type="button" class="filter-pill ${active ? "is-active" : ""}" data-pair="${escapeHtml(pair.id)}" data-value="${escapeHtml(opt.id)}">${escapeHtml(opt.label)}</button>`;
+        })
+        .join("");
+      return `<span class="filter-pair">${opts}</span>`;
+    })
     .join("");
+
+  DOM.statusFilterBar.innerHTML = allHtml + pairsHtml;
+}
+
+function isAllActive() {
+  return Object.values(AppState.activePairs).every((v) => !v);
 }
 
 function bindEvents() {
@@ -547,17 +567,22 @@ function bindEvents() {
   });
 
   DOM.statusFilterBar?.addEventListener("click", (e) => {
-    const btn = e.target.closest("[data-filter]");
-    if (!btn) return;
-    AppState.statusFilter = btn.dataset.filter;
-    DOM.statusFilterBar
-      .querySelectorAll(".filter-pill")
-      .forEach((pill) =>
-        pill.classList.toggle(
-          "is-active",
-          pill.dataset.filter === AppState.statusFilter,
-        ),
-      );
+    const allBtn = e.target.closest("[data-filter='all']");
+    const pairBtn = e.target.closest("[data-pair]");
+    if (allBtn) {
+      AppState.activePairs = {};
+      AppState.statusFilter = "all";
+    } else if (pairBtn) {
+      const pair = pairBtn.dataset.pair;
+      const value = pairBtn.dataset.value;
+      // Toggle off if already active, otherwise set (mutually exclusive inside pair)
+      AppState.activePairs[pair] =
+        AppState.activePairs[pair] === value ? null : value;
+      AppState.statusFilter = isAllActive() ? "all" : "custom";
+    } else {
+      return;
+    }
+    renderFilterPills(window.ACT_REMINDER_CONFIG);
     savePrefs();
     renderDashboard();
   });
@@ -683,11 +708,15 @@ function matchesSearch(group, query) {
   return haystackOf(group).includes(query);
 }
 
-function matchesStatusFilter(group, statusFilter) {
-  if (statusFilter === "pending") return !group.sendRaw;
-  if (statusFilter === "sent") return !!group.sendRaw;
-  if (statusFilter === "pph") return group.pph23 > 0;
-  if (statusFilter === "warnings") return group.hasWarnings;
+function matchesStatusFilter(group, _statusFilter) {
+  const pairs = AppState.activePairs || {};
+  // AND across active pairs
+  if (pairs.send === "pending" && group.sendRaw) return false;
+  if (pairs.send === "sent" && !group.sendRaw) return false;
+  if (pairs.pph === "pph" && !(group.pph23 > 0)) return false;
+  if (pairs.pph === "no-pph" && group.pph23 > 0) return false;
+  if (pairs.warning === "warnings" && !group.hasWarnings) return false;
+  if (pairs.warning === "no-warning" && group.hasWarnings) return false;
   return true;
 }
 
@@ -832,7 +861,7 @@ function renderDashboard() {
     AppState.dataVersion,
     AppState.access?.isDev ? AppState.selectedSheet : "-",
     AppState.viewMode,
-    AppState.statusFilter,
+    JSON.stringify(AppState.activePairs),
     query,
   ].join("|");
   if (signature === lastSignature) return;

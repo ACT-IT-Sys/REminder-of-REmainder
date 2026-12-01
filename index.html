@@ -6,7 +6,11 @@
     <title>Outstanding Freight Reminder</title>
     <!-- Open the connection to Apps Script while CSS/JS download -->
     <link rel="preconnect" href="https://script.google.com" crossorigin />
-    <link rel="preconnect" href="https://script.googleusercontent.com" crossorigin />
+    <link
+      rel="preconnect"
+      href="https://script.googleusercontent.com"
+      crossorigin
+    />
     <link rel="stylesheet" href="style.css" />
     <link rel="stylesheet" href="o.css" />
   </head>
@@ -15,7 +19,14 @@
     <div id="login-overlay" class="login-overlay" hidden>
       <div class="login-box">
         <h2>Enter PIN</h2>
-        <input type="password" id="pin-input" class="login-input" placeholder="PIN" inputmode="numeric" autocomplete="off" />
+        <input
+          type="password"
+          id="pin-input"
+          class="login-input"
+          placeholder="PIN"
+          inputmode="numeric"
+          autocomplete="off"
+        />
         <button type="button" id="pin-submit" class="login-btn">Enter</button>
         <p id="pin-error" class="login-error"></p>
       </div>
@@ -26,17 +37,25 @@
         <div class="app-brand">
           <span class="app-brand__icon" aria-hidden="true">📦</span>
           <div>
-            <h1 id="app-title" class="app-brand__title">Outstanding Freight Reminder</h1>
-            <p class="app-brand__subtitle">Accounts Receivable & Dispatch Tracker</p>
+            <h1 id="app-title" class="app-brand__title">
+              Outstanding Freight Reminder
+            </h1>
+            <p class="app-brand__subtitle">
+              Accounts Receivable & Dispatch Tracker
+            </p>
           </div>
         </div>
 
         <div class="header-controls">
           <span id="sheet-label" class="sheet-label" hidden></span>
           <select id="sheet-select" class="sheet-select" hidden></select>
-          <button type="button" id="logout-btn" class="logout-btn">Logout</button>
+          <button type="button" id="logout-btn" class="logout-btn">
+            Logout
+          </button>
           <div class="view-control">
-            <label for="view-mode-select" class="view-control__label">Group By</label>
+            <label for="view-mode-select" class="view-control__label"
+              >Group By</label
+            >
             <select id="view-mode-select" class="view-control__select">
               <option value="bl">Bill of Lading (BL)</option>
               <option value="cnee">Consignee (CNEE)</option>
@@ -52,41 +71,80 @@
         <div class="toolbar">
           <div class="search-box">
             <span class="search-box__icon" aria-hidden="true">🔍</span>
-            <input type="search" id="search-input" class="search-box__input" placeholder="Search BL, Consignee, Vessel, or Invoice..." autocomplete="off" />
-            <button type="button" id="clear-search-btn" class="search-box__clear" aria-label="Clear search" hidden>×</button>
+            <input
+              type="search"
+              id="search-input"
+              class="search-box__input"
+              placeholder="Search BL, Consignee, Vessel, or Invoice..."
+              autocomplete="off"
+            />
+            <button
+              type="button"
+              id="clear-search-btn"
+              class="search-box__clear"
+              aria-label="Clear search"
+              hidden
+            >
+              ×
+            </button>
           </div>
-          <div id="status-filter-bar" class="filter-pills" role="group" aria-label="Status Filter"></div>
+          <button
+            type="button"
+            id="sync-status"
+            class="sync-status"
+            hidden
+          ></button>
+          <div
+            id="status-filter-bar"
+            class="filter-pills"
+            role="group"
+            aria-label="Status Filter"
+          ></div>
         </div>
 
         <div id="kpi-strip" class="kpi-strip" aria-live="polite">
           <div class="kpi-card">
             <span class="kpi-card__label">Groups</span>
-            <strong id="record-count" class="kpi-card__value">Loading...</strong>
+            <strong id="record-count" class="kpi-card__value"
+              >Loading...</strong
+            >
           </div>
           <div class="kpi-card">
             <span class="kpi-card__label">Gross Total</span>
-            <strong id="kpi-gross" class="kpi-card__value kpi-card__value--mono">-</strong>
+            <strong id="kpi-gross" class="kpi-card__value kpi-card__value--mono"
+              >-</strong
+            >
           </div>
           <div class="kpi-card">
             <span class="kpi-card__label">PPh 23</span>
-            <strong id="kpi-pph" class="kpi-card__value kpi-card__value--mono kpi-card__value--danger">-</strong>
+            <strong
+              id="kpi-pph"
+              class="kpi-card__value kpi-card__value--mono kpi-card__value--danger"
+              >-</strong
+            >
           </div>
           <div class="kpi-card kpi-card--highlight">
             <span class="kpi-card__label">Net Outstanding</span>
-            <strong id="kpi-outstanding" class="kpi-card__value kpi-card__value--mono">-</strong>
+            <strong
+              id="kpi-outstanding"
+              class="kpi-card__value kpi-card__value--mono"
+              >-</strong
+            >
           </div>
         </div>
-
-        <button type="button" id="sync-status" class="sync-status" hidden></button>
       </section>
 
       <section id="dashboard-container" class="cards-grid" aria-live="polite">
-        <div class="state-card"><p>Fetching freight data from Google Sheets...</p></div>
+        <div class="state-card">
+          <p>Fetching freight data from Google Sheets...</p>
+        </div>
       </section>
     </main>
 
     <footer class="app-footer">
-      <div class="app-container">ACT Global Logistics • Powered by Google Sheets & GitHub Pages</div>
+      <div class="app-container">
+        ACT Global Logistics • Developed by Patramap
+      </div>
     </footer>
 
     <script src="config.js"></script>
