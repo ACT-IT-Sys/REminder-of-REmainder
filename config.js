@@ -18,8 +18,12 @@ window.ACT_REMINDER_CONFIG = {
     pph23: "PPH23",
     send: "Send",
     jasper: "Jasper",
-    caf: "CAF",
+    caf: "TERMS",
     marketing: "MARKETING",
+  },
+
+  labels: {
+    caf: "Terms",
   },
 
   parsing: {
@@ -73,7 +77,7 @@ window.ACT_REMINDER_CONFIG = {
       {
         id: "warning",
         options: [
-          { id: "warnings", label: "Has Warning" },
+          { id: "warnings", label: "Warn" },
           { id: "no-warning", label: "Clean" },
         ],
       },
@@ -116,24 +120,17 @@ window.ACT_REMINDER_CONFIG = {
     downloadFormats: [
       { id: "png", label: "PNG", type: "png" },
       { id: "jpeg", label: "JPEG", type: "jpeg" },
-      { id: "webp", label: "WebP", type: "webp" },
+      // { id: "webp", label: "WebP", type: "webp" },
     ],
 
     // ---- Output size -------------------------------------------------
-    // Just set the size you want — the capture scale is calculated for you,
-    // so the image stays sharp whatever width is chosen.
-    width: 1000, // final width in px (null = no limit)
-    //          READABILITY: keep this >= the card's on-screen width (~360 phone,
-    //          ~640 desktop). Below that, text is physically smaller (at 280 the
-    //          13px text becomes ~6px) and no technique can make that sharp.
-    height: null, // final height in px (null = no limit)
-    //               with both set the image fits inside the box, aspect kept
-    supersample: 4, // capture this many times larger than the target, then shrink
-    //                 back down (2 = cleanest result; 3 = slightly smoother, slower)
-    scale: 1.8, // ONLY used when width and height are both null (plain multiplier)
-    dpr: 1, // 1 = same output size on every device; null = follow the device
-    maxPixels: 16000000, // safety cap on capture size so phones don't fail
-    //                      (iOS limit ~16.7M); 0 = off
+    // Fixed width so desktop and mobile produce the same sharp result.
+    width: 960, // final visual width in px
+    height: null, // aspect ratio preserved
+    supersample: 5, // capture 3× larger, then clean downscale
+    scale: 1.8, // only used when width and height are both null
+    dpr: 1, // consistent size on every device
+    maxPixels: 16000000, // safety cap (iOS ~16.7M)
 
     // ---- Look --------------------------------------------------------
     backgroundColor: "#ffffff", // null = transparent (PNG only)
@@ -149,7 +146,7 @@ window.ACT_REMINDER_CONFIG = {
     // ---- Texts (translate freely) -------------------------------------
     labels: {
       copy: "📋 Copy image",
-      save: "Save as",
+      save: "Save",
       downloadAs: "Download as",
       working: "Working…",
       copied: "Image copied — paste it into your email",

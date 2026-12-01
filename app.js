@@ -1013,6 +1013,12 @@ function renderFinance(v, symbol) {
     </div>`;
 }
 
+function getColumnLabel(key) {
+  const cols = window.ACT_REMINDER_CONFIG?.columns || {};
+  const labels = window.ACT_REMINDER_CONFIG?.labels || {};
+  return labels[key] || cols[key] || key.toUpperCase();
+}
+
 function renderCard(v, symbol) {
   const body = v.sections
     .map(
@@ -1040,7 +1046,7 @@ function renderCard(v, symbol) {
             <span class="meta-item">📅 <strong>${escapeHtml(formatDate(v.date))}</strong></span>
             <span class="meta-item">🚢 ${escapeHtml(v.vessels.join(", ") || "-")}</span>
             ${renderSendPill(v)}
-            ${v.caf != null ? `<span class="meta-item">CAF: ${escapeHtml(v.caf)}</span>` : ""}
+            ${v.caf != null ? `<span class="meta-item">${escapeHtml(getColumnLabel("caf"))}: ${escapeHtml(v.caf)}</span>` : ""}
             ${v.jasper ? `<span class="meta-item">📦 ${escapeHtml(v.jasper)}</span>` : ""}
             ${sheetTag}
           </div>
@@ -1059,7 +1065,7 @@ function renderCard(v, symbol) {
 
 /* ------------------------------ share / copy as image ------------------------------ */
 
-// Fallbacks only — the real values live in config.js (share / noPrint)
+/* Fallbacks only — the real values live in config.js (share / noPrint)*/
 const SHARE_DEFAULTS = {
   enabled: true,
   libUrl: "https://unpkg.com/@zumer/snapdom/dist/snapdom.js",
@@ -1484,7 +1490,10 @@ function fillTokens(template, card) {
     date: new Date().toISOString().slice(0, 10),
     sheet: "",
   };
-  return String(template || "").replace(/\{(\w+)\}/g, (_, k) => tokens[k] ?? "");
+  return String(template || "").replace(
+    /\{(\w+)\}/g,
+    (_, k) => tokens[k] ?? "",
+  );
 }
 
 function blobToBase64(blob) {
@@ -1522,7 +1531,7 @@ function buildEml({ to, cc, subject, body, imageBase64 }) {
     "Content-Type: image/png",
     "Content-Transfer-Encoding: base64",
     "Content-ID: <cardimage>",
-    "Content-Disposition: inline; filename=\"outstanding.png\"",
+    'Content-Disposition: inline; filename="outstanding.png"',
     "",
     imageBase64.replace(/(.{76})/g, "$1\r\n"),
     "",
