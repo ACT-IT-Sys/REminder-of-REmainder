@@ -163,7 +163,7 @@ window.ACT_REMINDER_CONFIG = {
    * ------------------------------------------------------------------ */
   email: {
     enabled: true,
-    subject: "SOA of {BL} is need attention - {CNEE}",
+    subject: "Attention Required: SOA for BL {BL} - {CNEE}",
     body: "Yth. Pelanggan,\nSemoga Anda dalam keadaan baik.\n\nMelalui email ini, kami ingin menginformasikan mengenai tagihan yang belum dilunasi dari {CNEE}. Sebagai referensi, terlampir kami sertakan SOA (Statement of Account).\n\nMohon informasikan kepada kami perkiraan jadwal pembayaran Anda sesegera mungkin, agar kami dapat memperbarui catatan internal kami serta memastikan kelancaran proses administrasi.\n\nTerima kasih atas perhatian dan kerja sama Anda yang berkelanjutan.",
     // Fill after accounting confirms. Leave empty to omit.
     to: "",
