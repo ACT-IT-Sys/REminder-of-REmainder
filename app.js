@@ -1089,7 +1089,7 @@ const SHARE_DEFAULTS = {
   filename: "{badge}_{title}_{date}",
   toastMs: 2400,
   labels: {
-    copy: "📋 Copy image",
+    copy: "📋 Copy",
     save: "Save as",
     downloadAs: "Download as",
     working: "Working…",

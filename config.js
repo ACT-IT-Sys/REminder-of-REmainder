@@ -145,8 +145,8 @@ window.ACT_REMINDER_CONFIG = {
 
     // ---- Texts (translate freely) -------------------------------------
     labels: {
-      copy: "📋 Copy image",
-      save: "Save",
+      copy: "📋 Copy",
+      save: "",
       downloadAs: "Download as",
       working: "Working…",
       copied: "Image copied — paste it into your email",
