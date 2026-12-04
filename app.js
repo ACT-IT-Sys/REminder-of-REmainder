@@ -1598,6 +1598,8 @@ async function telegramCard(card, btn, toOwner) {
       filename: name,
       emlBase64,
       caption: subject,
+      bodyText: body,
+      imageBase64: b64,
     };
     if (toOwner) {
       const sheet = card.querySelector(".share-bar")?.dataset.sheet || "";
