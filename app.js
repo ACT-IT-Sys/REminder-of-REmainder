@@ -1200,6 +1200,22 @@ function findFormat(id) {
   );
 }
 
+const KNOWN_FORMATS = {
+  png: { id: "png", label: "PNG", type: "png" },
+  jpeg: { id: "jpeg", label: "JPEG", type: "jpeg" },
+  webp: { id: "webp", label: "WebP", type: "webp" },
+};
+
+// Format for copy / email / Telegram. Deliberately independent of the Save buttons:
+// hiding the PNG button used to silently turn "Copy" into a JPEG, which the
+// clipboard rejects (and labelled JPEG bytes as PNG inside the .eml).
+function resolveFormat(id) {
+  const key = String(id || "png")
+    .toLowerCase()
+    .replace("jpg", "jpeg");
+  return KNOWN_FORMATS[key] || KNOWN_FORMATS.png;
+}
+
 // Picks the capture scale automatically so the result is sharp at ANY target size:
 //  - width/height set  -> capture at exactly (target / card size) x supersample,
 //                         then shrink by that clean factor (default 2x = exact 2x2 average)
@@ -1432,7 +1448,7 @@ async function downloadCard(card, fmt, btn, notice) {
 async function copyCard(card, btn) {
   const sc = shareCfg();
   const L = sc.labels;
-  const fmt = findFormat(sc.copyFormat);
+  const fmt = resolveFormat(sc.copyFormat);
   const mime = `image/${fmt.type === "jpg" ? "jpeg" : fmt.type}`;
 
   if (
@@ -1477,6 +1493,7 @@ const EMAIL_DEFAULTS = {
   buttonLabel: "📧 Email",
   telegramEnabled: true,
   telegramLabel: "📨 Telegram",
+  imageFormat: "png",
 };
 
 function emailCfg() {
@@ -1484,15 +1501,20 @@ function emailCfg() {
   return { ...EMAIL_DEFAULTS, ...src };
 }
 
+function localDateStamp(d = new Date()) {
+  const p = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
 function fillTokens(template, card) {
-  const bar = card.querySelector(".share-bar");
+  const d = card.querySelector(".share-bar")?.dataset || {};
   const tokens = {
-    BL: (bar?.dataset.bl || "").replace(/^BL:\s*/i, ""),
-    CNEE: bar?.dataset.cnee || bar?.dataset.title || "",
-    outstanding: "",
-    total: "",
-    date: new Date().toISOString().slice(0, 10),
-    sheet: "",
+    BL: (d.bl || "").replace(/^BL:\s*/i, ""),
+    CNEE: d.cnee || d.title || "",
+    outstanding: d.outstanding || "",
+    total: d.total || "",
+    date: localDateStamp(), // local date (toISOString shifted it back a day before 07:00 in WIB)
+    sheet: d.sheet || "",
   };
   return String(template || "").replace(
     /\{(\w+)\}/g,
@@ -1509,9 +1531,30 @@ function blobToBase64(blob) {
   });
 }
 
-function buildEml({ to, cc, subject, body, imageBase64 }) {
+// UTF-8 safe base64 (no deprecated unescape, no call-stack limits on big strings)
+function utf8ToBase64(str) {
+  const bytes = new TextEncoder().encode(str);
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  }
+  return btoa(bin);
+}
+
+// Headers must be ASCII (RFC 2047) and must never contain line breaks
+function encodeHeader(value) {
+  const clean = String(value ?? "")
+    .replace(/[\r\n]+/g, " ")
+    .trim();
+  return /[^\x20-\x7e]/.test(clean)
+    ? `=?UTF-8?B?${utf8ToBase64(clean)}?=`
+    : clean;
+}
+
+function buildEml({ to, cc, subject, body, imageBase64, mime = "image/png" }) {
   const boundary = "----=_Part_" + Date.now();
-  const htmlBody = body
+  const ext = MIME_EXT[mime] || "png";
+  const htmlBody = String(body ?? "")
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
@@ -1520,10 +1563,11 @@ function buildEml({ to, cc, subject, body, imageBase64 }) {
 
   const lines = [
     "MIME-Version: 1.0",
-    `To: ${to || ""}`,
-    cc ? `Cc: ${cc}` : null,
-    `Subject: ${subject}`,
-    `Content-Type: multipart/related; boundary="${boundary}"`,
+    "X-Unsent: 1", // opens as an editable draft in Outlook / Thunderbird
+    `To: ${encodeHeader(to)}`,
+    cc ? `Cc: ${encodeHeader(cc)}` : null,
+    `Subject: ${encodeHeader(subject)}`,
+    `Content-Type: multipart/related; type="text/html"; boundary="${boundary}"`,
     "",
     `--${boundary}`,
     "Content-Type: text/html; charset=UTF-8",
@@ -1532,10 +1576,10 @@ function buildEml({ to, cc, subject, body, imageBase64 }) {
     html,
     "",
     `--${boundary}`,
-    "Content-Type: image/png",
+    `Content-Type: ${mime}`,
     "Content-Transfer-Encoding: base64",
     "Content-ID: <cardimage>",
-    'Content-Disposition: inline; filename="outstanding.png"',
+    `Content-Disposition: inline; filename="outstanding.${ext}"`,
     "",
     imageBase64.replace(/(.{76})/g, "$1\r\n"),
     "",
@@ -1545,25 +1589,63 @@ function buildEml({ to, cc, subject, body, imageBase64 }) {
   return lines.join("\r\n");
 }
 
+// Shared by "Email" and the Telegram buttons: capture card -> build .eml
+async function buildCardEml(card, ec) {
+  const blob = await captureCard(card, resolveFormat(ec.imageFormat));
+  const imageBase64 = await blobToBase64(blob);
+  const subject = fillTokens(ec.subject, card);
+  const body = fillTokens(ec.body, card);
+  const text = buildEml({
+    to: ec.to,
+    cc: ec.cc,
+    subject,
+    body,
+    imageBase64,
+    mime: blob.type || "image/png",
+  });
+  const filename = fileNameFor(card, "image/png").replace(/\.\w+$/, ".eml");
+  return { text, filename, subject, body, imageBase64 };
+}
+
+// POST to the Apps Script web app with a timeout and readable errors
+async function postJson(url, payload, timeoutMs = 60000) {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "text/plain;charset=utf-8" }, // avoids a CORS preflight
+      body: JSON.stringify(payload),
+      signal: ctl.signal,
+    });
+    const text = await res.text();
+    let json;
+    try {
+      json = JSON.parse(text);
+    } catch {
+      throw new Error(
+        res.ok
+          ? "Unexpected reply from the server (is the latest script version deployed?)"
+          : `Server error (HTTP ${res.status})`,
+      );
+    }
+    if (json.error) throw new Error(json.error);
+    return json;
+  } catch (err) {
+    if (err.name === "AbortError")
+      throw new Error("Timed out — please try again");
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function emailCard(card, btn) {
   const ec = emailCfg();
   setBusy(btn, true);
   try {
-    const fmt = findFormat("png");
-    const blob = await captureCard(card, fmt);
-    const b64 = await blobToBase64(blob);
-    const subject = fillTokens(ec.subject, card);
-    const body = fillTokens(ec.body, card);
-    const eml = buildEml({
-      to: ec.to,
-      cc: ec.cc,
-      subject,
-      body,
-      imageBase64: b64,
-    });
-    const emlBlob = new Blob([eml], { type: "message/rfc822" });
-    const name = fileNameFor(card, "image/png").replace(/\.\w+$/, ".eml");
-    saveBlob(emlBlob, name);
+    const m = await buildCardEml(card, ec);
+    saveBlob(new Blob([m.text], { type: "message/rfc822" }), m.filename);
     toast("Email file downloaded — open it to send");
   } catch (err) {
     console.error(err);
@@ -1577,29 +1659,14 @@ async function telegramCard(card, btn, toOwner) {
   const ec = emailCfg();
   setBusy(btn, true);
   try {
-    const fmt = findFormat("png");
-    const blob = await captureCard(card, fmt);
-    const b64 = await blobToBase64(blob);
-    const subject = fillTokens(ec.subject, card);
-    const body = fillTokens(ec.body, card);
-    const eml = buildEml({
-      to: ec.to,
-      cc: ec.cc,
-      subject,
-      body,
-      imageBase64: b64,
-    });
-    const emlBase64 = btoa(unescape(encodeURIComponent(eml)));
-    const name = fileNameFor(card, "image/png").replace(/\.\w+$/, ".eml");
-
-    const cfg = window.ACT_REMINDER_CONFIG;
+    const m = await buildCardEml(card, ec);
     const payload = {
       pin: AppState.pin,
-      filename: name,
-      emlBase64,
-      caption: subject,
-      bodyText: body,
-      imageBase64: b64,
+      filename: m.filename,
+      emlBase64: utf8ToBase64(m.text),
+      caption: m.subject,
+      bodyText: m.body,
+      imageBase64: m.imageBase64,
     };
     if (toOwner) {
       const sheet = card.querySelector(".share-bar")?.dataset.sheet || "";
@@ -1607,14 +1674,12 @@ async function telegramCard(card, btn, toOwner) {
       payload.targetSheet = sheet;
     }
 
-    const res = await fetch(cfg.webAppUrl, {
-      method: "POST",
-      headers: { "Content-Type": "text/plain;charset=utf-8" },
-      body: JSON.stringify(payload),
-    });
-    const json = await res.json();
-    if (json.error) throw new Error(json.error);
-    toast(toOwner ? "Sent to card owner" : "Sent to Telegram");
+    const json = await postJson(window.ACT_REMINDER_CONFIG.webAppUrl, payload);
+    if (json.result && json.result.warning) {
+      toast("Sent — but the Text / Image buttons are unavailable", "error");
+    } else {
+      toast(toOwner ? "Sent to card owner" : "Sent to Telegram");
+    }
   } catch (err) {
     console.error(err);
     toast(err.message || "Telegram send failed", "error");
@@ -1627,6 +1692,8 @@ function renderShareBar(v) {
   const ec = emailCfg();
   if (!sc.enabled && !ec.enabled) return "";
   const L = sc.labels;
+  const symbol = window.ACT_REMINDER_CONFIG?.ui?.currencySymbol || "Rp ";
+  const money = (n) => (n == null ? "" : `${symbol}${formatNumber(n)}`);
   const saves = (sc.downloadFormats || [])
     .map(
       (f) =>
@@ -1645,7 +1712,7 @@ function renderShareBar(v) {
       ? `<button type="button" class="share-btn share-btn--send" data-share="send-owner" title="Send .eml to card owner">${escapeHtml(ec.sendOwnerLabel || "📤 Send")}</button>`
       : "";
   return `
-      <div class="share-bar" data-badge="${escapeHtml(v.badge)}" data-title="${escapeHtml(v.title)}" data-bl="${escapeHtml(v.badge)}" data-cnee="${escapeHtml(v.title)}" data-sheet="${escapeHtml(v.sourceSheet || "")}">
+      <div class="share-bar" data-badge="${escapeHtml(v.badge)}" data-title="${escapeHtml(v.title)}" data-bl="${escapeHtml(v.badge)}" data-cnee="${escapeHtml(v.title)}" data-sheet="${escapeHtml(v.sourceSheet || "")}" data-total="${escapeHtml(money(v.totalGross))}" data-outstanding="${escapeHtml(money(v.finalOutstanding))}">
         <button type="button" class="share-btn share-btn--primary" data-share="copy">${escapeHtml(L.copy)}</button>
         ${saves ? `<span class="share-bar__label">${escapeHtml(L.save)}</span>${saves}` : ""}
         ${emailBtn}
