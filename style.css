@@ -932,6 +932,10 @@ body {
   margin-left: auto;
 }
 
+.share-btn--telegram {
+  margin-left: 0.25rem;
+}
+
 .share-btn:disabled {
   opacity: 0.6;
   cursor: progress;

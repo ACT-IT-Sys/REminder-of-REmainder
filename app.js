@@ -605,6 +605,8 @@ function bindEvents() {
     if (!card || btn.disabled) return;
     if (btn.dataset.share === "copy") copyCard(card, btn);
     else if (btn.dataset.share === "email") emailCard(card, btn);
+    else if (btn.dataset.share === "telegram") telegramCard(card, btn, false);
+    else if (btn.dataset.share === "send-owner") telegramCard(card, btn, true);
     else downloadCard(card, findFormat(btn.dataset.format), btn);
   });
 
@@ -1089,7 +1091,7 @@ const SHARE_DEFAULTS = {
   filename: "{badge}_{title}_{date}",
   toastMs: 2400,
   labels: {
-    copy: "📋 Copy",
+    copy: "📋 Copy image",
     save: "Save as",
     downloadAs: "Download as",
     working: "Working…",
@@ -1473,6 +1475,8 @@ const EMAIL_DEFAULTS = {
   to: "",
   cc: "",
   buttonLabel: "📧 Email",
+  telegramEnabled: true,
+  telegramLabel: "📨 Telegram",
 };
 
 function emailCfg() {
@@ -1508,9 +1512,9 @@ function blobToBase64(blob) {
 function buildEml({ to, cc, subject, body, imageBase64 }) {
   const boundary = "----=_Part_" + Date.now();
   const htmlBody = body
-    .replace(/&/g, "&")
-    .replace(/</g, "<")
-    .replace(/>/g, ">")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
     .replace(/\n/g, "<br>");
   const html = `<html><body><p>${htmlBody}</p><p><img src="cid:cardimage" alt="Outstanding"></p></body></html>`;
 
@@ -1569,6 +1573,53 @@ async function emailCard(card, btn) {
   }
 }
 
+async function telegramCard(card, btn, toOwner) {
+  const ec = emailCfg();
+  setBusy(btn, true);
+  try {
+    const fmt = findFormat("png");
+    const blob = await captureCard(card, fmt);
+    const b64 = await blobToBase64(blob);
+    const subject = fillTokens(ec.subject, card);
+    const body = fillTokens(ec.body, card);
+    const eml = buildEml({
+      to: ec.to,
+      cc: ec.cc,
+      subject,
+      body,
+      imageBase64: b64,
+    });
+    const emlBase64 = btoa(unescape(encodeURIComponent(eml)));
+    const name = fileNameFor(card, "image/png").replace(/\.\w+$/, ".eml");
+
+    const cfg = window.ACT_REMINDER_CONFIG;
+    const payload = {
+      pin: AppState.pin,
+      filename: name,
+      emlBase64,
+      caption: subject,
+    };
+    if (toOwner) {
+      const sheet = card.querySelector(".share-bar")?.dataset.sheet || "";
+      if (!sheet) throw new Error("No source sheet on this card");
+      payload.targetSheet = sheet;
+    }
+
+    const res = await fetch(cfg.webAppUrl, {
+      method: "POST",
+      headers: { "Content-Type": "text/plain;charset=utf-8" },
+      body: JSON.stringify(payload),
+    });
+    const json = await res.json();
+    if (json.error) throw new Error(json.error);
+    toast(toOwner ? "Sent to card owner" : "Sent to Telegram");
+  } catch (err) {
+    console.error(err);
+    toast(err.message || "Telegram send failed", "error");
+  } finally {
+    setBusy(btn, false);
+  }
+}
 function renderShareBar(v) {
   const sc = shareCfg();
   const ec = emailCfg();
@@ -1580,14 +1631,24 @@ function renderShareBar(v) {
         `<button type="button" class="share-btn" data-share="download" data-format="${escapeHtml(f.id)}" title="${escapeHtml(L.downloadAs)} ${escapeHtml(f.label)}">${escapeHtml(f.label)}</button>`,
     )
     .join("");
+  const isDev = !!AppState.access?.isDev;
   const emailBtn = ec.enabled
     ? `<button type="button" class="share-btn share-btn--email" data-share="email" title="Download .eml">${escapeHtml(ec.buttonLabel || "📧 Email")}</button>`
     : "";
+  const telegramBtn = ec.telegramEnabled
+    ? `<button type="button" class="share-btn share-btn--telegram" data-share="telegram" title="Send .eml to my Telegram">${escapeHtml(ec.telegramLabel || "📨 Telegram")}</button>`
+    : "";
+  const sendBtn =
+    isDev && ec.telegramEnabled
+      ? `<button type="button" class="share-btn share-btn--send" data-share="send-owner" title="Send .eml to card owner">${escapeHtml(ec.sendOwnerLabel || "📤 Send")}</button>`
+      : "";
   return `
-      <div class="share-bar" data-badge="${escapeHtml(v.badge)}" data-title="${escapeHtml(v.title)}" data-bl="${escapeHtml(v.badge)}" data-cnee="${escapeHtml(v.title)}">
+      <div class="share-bar" data-badge="${escapeHtml(v.badge)}" data-title="${escapeHtml(v.title)}" data-bl="${escapeHtml(v.badge)}" data-cnee="${escapeHtml(v.title)}" data-sheet="${escapeHtml(v.sourceSheet || "")}">
         <button type="button" class="share-btn share-btn--primary" data-share="copy">${escapeHtml(L.copy)}</button>
         ${saves ? `<span class="share-bar__label">${escapeHtml(L.save)}</span>${saves}` : ""}
         ${emailBtn}
+        ${telegramBtn}
+        ${sendBtn}
       </div>`;
 }
 

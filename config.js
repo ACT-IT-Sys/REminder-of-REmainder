@@ -118,7 +118,7 @@ window.ACT_REMINDER_CONFIG = {
     // Save buttons, in order. Remove a line to remove a button.
     // type: png | jpeg | webp
     downloadFormats: [
-      { id: "png", label: "PNG", type: "png" },
+      // { id: "png", label: "PNG", type: "png" },
       { id: "jpeg", label: "JPEG", type: "jpeg" },
       // { id: "webp", label: "WebP", type: "webp" },
     ],
@@ -169,6 +169,9 @@ window.ACT_REMINDER_CONFIG = {
     to: "",
     cc: "",
     buttonLabel: "📧 Email",
+    telegramLabel: "📨 Tele",
+    telegramEnabled: true,
+    sendOwnerLabel: "📤 Send",
   },
 
   /* ------------------------------------------------------------------
