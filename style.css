@@ -969,7 +969,17 @@ body {
 }
 
 /* Collapse the same elements that noPrint excludes so no gap remains after reflow */
-.group-card.is-capturing .warnings-box,
+.bl-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.75rem;
+  width: 100%;
+}
+
+.bl-summary__send {
+  margin-left: auto;
+}
 .group-card.is-capturing .share-bar,
 .group-card.is-capturing .sheet-tag,
 .group-card.is-capturing .sync-status {

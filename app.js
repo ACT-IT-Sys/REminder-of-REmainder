@@ -671,14 +671,45 @@ function formatDate(val) {
   if (!val) return "-";
   const s = String(val);
   const m = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
-  if (m) return `${m[3]}/${m[2]}/${m[1]}`;
-  const d = new Date(s);
-  if (isNaN(d.getTime())) return s;
-  return d.toLocaleDateString(getLocale(), {
-    day: "2-digit",
-    month: "2-digit",
-    year: "numeric",
-  });
+  let d, year, month, day;
+  if (m) {
+    year = parseInt(m[1], 10);
+    month = parseInt(m[2], 10);
+    day = parseInt(m[3], 10);
+    d = new Date(year, month - 1, day);
+  } else {
+    d = new Date(s);
+    if (isNaN(d.getTime())) return s;
+    year = d.getFullYear();
+    month = d.getMonth() + 1;
+    day = d.getDate();
+  }
+
+  const pattern = window.ACT_REMINDER_CONFIG?.ui?.dateFormat || "DD/MM/YYYY";
+  const months = [
+    "Jan",
+    "Feb",
+    "Mar",
+    "Apr",
+    "May",
+    "Jun",
+    "Jul",
+    "Aug",
+    "Sep",
+    "Oct",
+    "Nov",
+    "Dec",
+  ];
+  const pad = (n) => String(n).padStart(2, "0");
+
+  return pattern
+    .replace(/YYYY/g, String(year))
+    .replace(/YY/g, String(year).slice(-2))
+    .replace(/MMM/g, months[month - 1] || "")
+    .replace(/MM/g, pad(month))
+    .replace(/M(?!M)/g, String(month))
+    .replace(/DD/g, pad(day))
+    .replace(/D(?!D)/g, String(day));
 }
 
 function escapeHtml(value) {
@@ -797,7 +828,11 @@ function viewsByCnee(groups) {
       finalOutstanding: list.reduce((s, g) => s + (g.finalOutstanding || 0), 0),
       sourceSheet: list[0]?.sourceSheet,
       sections: list.map((g) => ({
-        label: `BL ${g.bl}${g.pph23 > 0 ? ` · PPh -${formatNumber(g.pph23)}` : ""} · Net ${formatNumber(g.finalOutstanding)}`,
+        label: `BL ${g.bl}`,
+        pphText: g.pph23 > 0 ? `PPh -${formatNumber(g.pph23)}` : "",
+        netText: `Net ${formatNumber(g.finalOutstanding)}`,
+        sendState: g.sendRaw ? "sent" : "pending",
+        sendText: g.sendDate ? formatDate(g.sendDate) : g.sendRaw || "",
         items: g.items || [],
       })),
     };
@@ -1021,12 +1056,22 @@ function getColumnLabel(key) {
   return labels[key] || cols[key] || key.toUpperCase();
 }
 
+function renderBlSummary(s) {
+  const send = renderSendPill(s);
+  return `<div class="bl-summary">
+      <span class="bl-summary__bl">${escapeHtml(s.label)}</span>
+      ${s.pphText ? `<span class="bl-summary__pph">${escapeHtml(s.pphText)}</span>` : ""}
+      <span class="bl-summary__net">${escapeHtml(s.netText)}</span>
+      <span class="bl-summary__send">${send}</span>
+    </div>`;
+}
+
 function renderCard(v, symbol) {
   const body = v.sections
     .map(
       (s) =>
         (s.label
-          ? `<tr class="bl-subhead" style="background: #e0e7ff;"><td colspan="4">${escapeHtml(s.label)} - ${renderSendPill(v)}</td></tr>`
+          ? `<tr class="bl-subhead" style="background: #e0e7ff;"><td colspan="4">${renderBlSummary(s)}</td></tr>`
           : "") + renderRows(s.items, symbol),
     )
     .join("");

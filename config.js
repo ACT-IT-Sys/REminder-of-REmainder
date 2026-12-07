@@ -48,6 +48,7 @@ window.ACT_REMINDER_CONFIG = {
   },
 
   ui: {
+    dateFormat: "DD MMM - YY", // tokens: DD D MMM MM M YYYY YY
     defaultViewMode: "bl",
     defaultStatusFilter: "all",
     currencySymbol: "Rp ",
@@ -179,7 +180,7 @@ window.ACT_REMINDER_CONFIG = {
     body: "Yth. Pelanggan,\nSemoga Anda dalam keadaan baik.\n\nMelalui email ini, kami ingin menginformasikan mengenai tagihan yang belum dilunasi dari {CNEE}. Sebagai referensi, terlampir kami sertakan SOA (Statement of Account).\n\nMohon informasikan kepada kami perkiraan jadwal pembayaran Anda sesegera mungkin, agar kami dapat memperbarui catatan internal kami serta memastikan kelancaran proses administrasi.\n\nTerima kasih atas perhatian dan kerja sama Anda yang berkelanjutan.",
     // Fill after accounting confirms. Leave empty to omit.
     to: "",
-    cc: "",
+    cc: "accounting@actglobal-freight.com",
     buttonLabel: "📧 Email",
     telegramLabel: "📨 Tele",
     telegramEnabled: true,
