@@ -166,6 +166,15 @@ window.ACT_REMINDER_CONFIG = {
     // Image used in the .eml and the Telegram "Image" button: "png" (crisp text)
     // or "jpeg" (smaller). Independent of the Save buttons above.
     imageFormat: "png",
+
+    // How the card reaches Telegram:
+    //  "buttons" = the .eml arrives with [Text] [Image] [Both] buttons
+    //  "instant" = .eml + text + image all arrive together at once (no buttons,
+    //              no webhook, nothing to press or expire - the most robust mode)
+    telegramDelivery: "buttons",
+    // Image used for the Telegram Image button / instant delivery. JPEG is ~4x
+    // smaller than PNG, so it uploads and re-sends much faster.
+    telegramImage: { format: "jpeg", quality: 0.92 },
     subject: "Attention Required: SOA for BL {BL} - {CNEE}",
     body: "Yth. Pelanggan,\nSemoga Anda dalam keadaan baik.\n\nMelalui email ini, kami ingin menginformasikan mengenai tagihan yang belum dilunasi dari {CNEE}. Sebagai referensi, terlampir kami sertakan SOA (Statement of Account).\n\nMohon informasikan kepada kami perkiraan jadwal pembayaran Anda sesegera mungkin, agar kami dapat memperbarui catatan internal kami serta memastikan kelancaran proses administrasi.\n\nTerima kasih atas perhatian dan kerja sama Anda yang berkelanjutan.",
     // Fill after accounting confirms. Leave empty to omit.

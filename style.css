@@ -831,9 +831,8 @@ body {
 }
 
 .sync-status {
-  align-self: flex-end;
+  align-self: center;
   display: inline-flex;
-  align-items: center;
   gap: 0.4rem;
   padding: 0.125rem 0.5rem;
   background: transparent;
@@ -842,6 +841,11 @@ body {
   font-size: 0.6875rem;
   font-weight: 600;
   cursor: pointer;
+  align-items: center;
+  justify-content: center;
+  align-content: center;
+  flex-direction: column;
+  flex-wrap: nowrap;
 }
 
 .sync-status[hidden] {

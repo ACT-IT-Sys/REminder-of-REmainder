@@ -1494,6 +1494,8 @@ const EMAIL_DEFAULTS = {
   telegramEnabled: true,
   telegramLabel: "📨 Telegram",
   imageFormat: "png",
+  telegramDelivery: "buttons", // "buttons" | "instant"
+  telegramImage: { format: "jpeg", quality: 0.92 }, // image sent to Telegram (smaller = faster)
 };
 
 function emailCfg() {
@@ -1589,6 +1591,31 @@ function buildEml({ to, cc, subject, body, imageBase64, mime = "image/png" }) {
   return lines.join("\r\n");
 }
 
+// Re-encode an image blob (e.g. PNG -> JPEG) without capturing the card a second time.
+// Telegram recompresses photos anyway, and a JPEG is ~4x smaller than the PNG:
+// much faster to upload, store and send again on every button press.
+async function reencodeBlob(blob, mime, quality) {
+  if (!blob || blob.type === mime) return blob;
+  const src = await decodeBlob(blob);
+  const w = src.naturalWidth || src.width;
+  const h = src.naturalHeight || src.height;
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext("2d");
+  if (mime === "image/jpeg") {
+    // JPEG has no transparency: paint the background first
+    ctx.fillStyle = shareCfg().backgroundColor || "#ffffff";
+    ctx.fillRect(0, 0, w, h);
+  }
+  ctx.drawImage(src, 0, 0);
+  src.close?.();
+  const out = await new Promise((resolve) =>
+    canvas.toBlob((b) => resolve(b), mime, quality),
+  );
+  return out && out.type === mime ? out : blob; // unsupported -> keep the original
+}
+
 // Shared by "Email" and the Telegram buttons: capture card -> build .eml
 async function buildCardEml(card, ec) {
   const blob = await captureCard(card, resolveFormat(ec.imageFormat));
@@ -1604,7 +1631,7 @@ async function buildCardEml(card, ec) {
     mime: blob.type || "image/png",
   });
   const filename = fileNameFor(card, "image/png").replace(/\.\w+$/, ".eml");
-  return { text, filename, subject, body, imageBase64 };
+  return { text, filename, subject, body, imageBase64, blob };
 }
 
 // POST to the Apps Script web app with a timeout and readable errors
@@ -1660,13 +1687,22 @@ async function telegramCard(card, btn, toOwner) {
   setBusy(btn, true);
   try {
     const m = await buildCardEml(card, ec);
+
+    // The .eml keeps the crisp image; the Telegram "Image" copy can be lighter
+    const tg = ec.telegramImage || {};
+    const tgMime = `image/${String(tg.format || "jpeg").replace("jpg", "jpeg")}`;
+    const tgBlob = await reencodeBlob(m.blob, tgMime, tg.quality ?? 0.92);
+    const tgBase64 =
+      tgBlob === m.blob ? m.imageBase64 : await blobToBase64(tgBlob);
+
     const payload = {
       pin: AppState.pin,
       filename: m.filename,
       emlBase64: utf8ToBase64(m.text),
       caption: m.subject,
       bodyText: m.body,
-      imageBase64: m.imageBase64,
+      imageBase64: tgBase64,
+      delivery: ec.telegramDelivery === "instant" ? "instant" : "buttons",
     };
     if (toOwner) {
       const sheet = card.querySelector(".share-bar")?.dataset.sheet || "";
@@ -1675,8 +1711,9 @@ async function telegramCard(card, btn, toOwner) {
     }
 
     const json = await postJson(window.ACT_REMINDER_CONFIG.webAppUrl, payload);
-    if (json.result && json.result.warning) {
-      toast("Sent — but the Text / Image buttons are unavailable", "error");
+    const warn = json.result && json.result.warning;
+    if (warn) {
+      toast(`Sent — but: ${warn}`, "error");
     } else {
       toast(toOwner ? "Sent to card owner" : "Sent to Telegram");
     }
