@@ -702,14 +702,19 @@ function formatDate(val) {
   ];
   const pad = (n) => String(n).padStart(2, "0");
 
-  return pattern
-    .replace(/YYYY/g, String(year))
-    .replace(/YY/g, String(year).slice(-2))
-    .replace(/MMM/g, months[month - 1] || "")
-    .replace(/MM/g, pad(month))
-    .replace(/M(?!M)/g, String(month))
-    .replace(/DD/g, pad(day))
-    .replace(/D(?!D)/g, String(day));
+  // ONE pass over the pattern. Chained .replace() calls re-scanned the text they had
+  // just inserted, so the "M" in "Mar"/"May" and the "D" in "Dec" were turned into
+  // numbers ("3ar", "5ay", "12ec").
+  const tokens = {
+    YYYY: () => String(year),
+    YY: () => String(year).slice(-2),
+    MMM: () => months[month - 1] || "",
+    MM: () => pad(month),
+    M: () => String(month),
+    DD: () => pad(day),
+    D: () => String(day),
+  };
+  return pattern.replace(/YYYY|YY|MMM|MM|M|DD|D/g, (t) => tokens[t]());
 }
 
 function escapeHtml(value) {

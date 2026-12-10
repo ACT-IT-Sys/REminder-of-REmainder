@@ -7,7 +7,8 @@
  * spinner hang and the content arrive late.
  *
  * This Worker replies "200 OK" to Telegram within milliseconds, stops the button
- * spinner itself, and passes the update on to Apps Script in the background.
+ * spinner itself, and passes button presses AND bot commands (/bl, /cnee, /id) on to
+ * Apps Script in the background (one retry if Apps Script hiccups).
  *
  * Setup (about 5 minutes):
  *  1. dash.cloudflare.com -> Workers & Pages -> Create -> "Hello World" -> Deploy,
@@ -31,7 +32,8 @@ export default {
     // Telegram echoes the secret you gave setWebhook in this header: rejects forgeries.
     if (
       env.WEBHOOK_SECRET &&
-      request.headers.get("X-Telegram-Bot-Api-Secret-Token") !== env.WEBHOOK_SECRET
+      request.headers.get("X-Telegram-Bot-Api-Secret-Token") !==
+        env.WEBHOOK_SECRET
     ) {
       return new Response("forbidden", { status: 403 });
     }
@@ -45,29 +47,49 @@ export default {
     }
 
     const cq = update && update.callback_query;
+    const hasMessage = !!(update && update.message); // /bl, /cnee, /id ... commands
+
     if (cq) {
       // 1) Stop the spinner right now (≈ 100 ms), independent of Apps Script speed
       const ack = env.ACK_TEXT === "-" ? "" : env.ACK_TEXT || "Sending…";
       ctx.waitUntil(
-        fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/answerCallbackQuery`, {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ callback_query_id: cq.id, text: ack }),
-        }).catch(() => {}),
+        fetch(
+          `https://api.telegram.org/bot${env.BOT_TOKEN}/answerCallbackQuery`,
+          {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ callback_query_id: cq.id, text: ack }),
+          },
+        ).catch(() => {}),
       );
+    }
 
-      // 2) Hand the real work to Apps Script in the background
-      ctx.waitUntil(
-        fetch(env.APPS_SCRIPT_URL, {
-          method: "POST",
-          headers: { "content-type": "text/plain;charset=utf-8" },
-          body: raw,
-          redirect: "follow",
-        }).catch(() => {}),
-      );
+    // 2) Hand the real work to Apps Script in the background.
+    //    Button presses AND commands: before, only presses were forwarded, so
+    //    /bl and /cnee never reached the script through this relay.
+    if (cq || hasMessage) {
+      ctx.waitUntil(forward(env.APPS_SCRIPT_URL, raw));
     }
 
     // 3) A clean 200 straight away: Telegram sees success, never retries, never queues
     return new Response("ok");
   },
 };
+
+// Apps Script cold starts / hiccups happen: try once more before giving up.
+// (Safe: the script ignores an update it has already handled.)
+async function forward(url, body) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "content-type": "text/plain;charset=utf-8" },
+        body,
+        redirect: "follow",
+      });
+      if (res.status < 500) return;
+    } catch {
+      /* retry */
+    }
+  }
+}
